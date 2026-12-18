@@ -1,0 +1,11 @@
+{
+  "name": "curveland",
+  "version": "1.0.0",
+  "description": "Draw one tile and watch it fill hyperbolic space (Kromland in Dutch).",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "serve": "python3 -m http.server 8080"
+  }
+}

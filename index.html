@@ -1,0 +1,154 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Curveland</title>
+  <meta name="description" content="Draw one tile and watch it fill hyperbolic space.">
+  <meta name="theme-color" content="#101326">
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <a class="skip" href="#panel" data-i18n="skip">Naar de bediening</a>
+  <header class="top">
+    <div class="brand">
+      <svg class="logo" viewBox="0 0 64 64" aria-hidden="true">
+        <circle cx="32" cy="32" r="29" fill="none" stroke="currentColor" stroke-width="3"/>
+        <path d="M32 3 A40 40 0 0 1 32 61" fill="none" stroke="currentColor" stroke-width="2" opacity=".6"/>
+        <path d="M4 38 A40 40 0 0 1 60 38" fill="none" stroke="currentColor" stroke-width="2" opacity=".6"/>
+        <path d="M17 17 Q32 27 47 17 Q42 34 47 47 Q32 38 17 47 Q22 32 17 17Z" fill="#ff7a59" opacity=".9"/>
+      </svg>
+      <div>
+        <h1 id="appName">Curveland</h1>
+        <p id="tagline" class="tagline"></p>
+      </div>
+    </div>
+    <nav class="top-nav">
+      <a href="#explain" id="explainLink"></a>
+      <div class="lang" role="group" aria-labelledby="langLabel">
+        <span id="langLabel" class="sr-only"></span>
+        <button type="button" data-lang="nl" lang="nl" aria-pressed="false">NL</button>
+        <button type="button" data-lang="en" lang="en" aria-pressed="false">EN</button>
+      </div>
+    </nav>
+  </header>
+
+  <main class="layout">
+    <section class="stage" aria-labelledby="appName">
+      <div class="disk-wrap" id="diskWrap">
+        <canvas id="disk" tabindex="0" role="img"></canvas>
+        <svg id="overlay" aria-hidden="true"></svg>
+        <div id="noGl" class="noGl" hidden></div>
+        <div id="status" class="status" role="status" aria-live="polite"></div>
+      </div>
+      <div class="stage-bar">
+        <button type="button" id="backBtn" class="btn"></button>
+        <label class="check"><input type="checkbox" id="edgesChk"> <span id="edgesLbl"></span></label>
+        <span id="walkHint" class="hint"></span>
+        <details class="export" id="exportBox">
+          <summary id="exportSummary"></summary>
+          <div class="export-body">
+            <label for="exportSize" id="exportSizeLbl"></label>
+            <select id="exportSize"></select>
+            <button type="button" id="exportBtn" class="btn primary"></button>
+          </div>
+        </details>
+      </div>
+    </section>
+
+    <aside class="panel" id="panel">
+      <div class="tabs" role="tablist" id="tabs">
+        <button role="tab" id="tab-draw" aria-controls="pane-draw" aria-selected="true" data-pane="draw"></button>
+        <button role="tab" id="tab-tiles" aria-controls="pane-tiles" aria-selected="false" data-pane="tiles" tabindex="-1"></button>
+        <button role="tab" id="tab-measure" aria-controls="pane-measure" aria-selected="false" data-pane="measure" tabindex="-1"></button>
+      </div>
+
+      <div role="tabpanel" id="pane-draw" aria-labelledby="tab-draw" class="pane">
+        <div class="editor" id="editor">
+          <canvas id="editorCanvas" width="1024" height="1024" tabindex="0"></canvas>
+          <svg id="editorOverlay" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+        </div>
+        <p class="note" id="editorHint"></p>
+        <div class="tools" role="group" id="toolGroup">
+          <button type="button" class="tool" data-tool="pen" aria-pressed="true">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span></span>
+          </button>
+          <button type="button" class="tool" data-tool="eraser" aria-pressed="false">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l8-9 6 5-6 8H8zM9 19h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span></span>
+          </button>
+          <button type="button" class="tool" data-tool="image" aria-pressed="false" id="toolImage" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span></span>
+          </button>
+          <button type="button" class="tool plain" id="undoBtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 010 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span>
+          </button>
+          <button type="button" class="tool plain" id="clearBtn">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span>
+          </button>
+        </div>
+        <div class="row">
+          <div class="field grow">
+            <span class="lbl" id="colorLbl"></span>
+            <div class="swatches" id="swatches" role="group" aria-labelledby="colorLbl"></div>
+          </div>
+          <label class="field"><span class="lbl" id="customLbl"></span><input type="color" id="colorInput" value="#ff7a59"></label>
+          <label class="field"><span class="lbl" id="bgLbl"></span><input type="color" id="bgInput" value="#14313b"></label>
+        </div>
+        <label class="field"><span class="lbl" id="widthLbl"></span>
+          <input type="range" id="widthInput" min="2" max="48" value="14"></label>
+
+        <div class="upload" id="uploadBox">
+          <button type="button" class="btn" id="uploadBtn"></button>
+          <input type="file" id="fileInput" accept="image/*" hidden>
+          <span class="hint" id="uploadDrop"></span>
+          <p class="note privacy" id="uploadPrivacy"></p>
+          <div id="imageControls" hidden>
+            <label class="field"><span class="lbl" id="imgSizeLbl"></span><input type="range" id="imgSize" min="10" max="1000" value="120"></label>
+            <label class="field"><span class="lbl" id="imgRotLbl"></span><input type="range" id="imgRot" min="-180" max="180" value="0"></label>
+            <div class="row"><button type="button" class="btn small" id="imgFill"></button>
+            <button type="button" class="btn small" id="imgRemove"></button></div>
+          </div>
+          <p class="note warn" id="uploadErr" role="alert" hidden></p>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="pane-tiles" aria-labelledby="tab-tiles" class="pane" hidden>
+        <h2 id="presetsH" class="sub"></h2>
+        <div class="presets" id="presets"></div>
+        <div class="row">
+          <label class="field grow"><span class="lbl" id="pLbl"></span><select id="pSel"></select></label>
+          <label class="field grow"><span class="lbl" id="qLbl"></span><select id="qSel"></select></label>
+        </div>
+        <p class="note" id="tilingInfo"></p>
+        <p class="note small" id="tilingNote"></p>
+        <h2 id="symH" class="sub"></h2>
+        <div class="modes" id="modes" role="radiogroup" aria-labelledby="symH">
+          <label class="mode"><input type="radio" name="mode" value="rotate"><span class="mt"></span><span class="md"></span></label>
+          <label class="mode"><input type="radio" name="mode" value="mirror"><span class="mt"></span><span class="md"></span></label>
+          <label class="mode"><input type="radio" name="mode" value="tile"><span class="mt"></span><span class="md"></span></label>
+        </div>
+      </div>
+
+      <div role="tabpanel" id="pane-measure" aria-labelledby="tab-measure" class="pane" hidden>
+        <h2 id="triH" class="sub"></h2>
+        <p class="note" id="triIntro"></p>
+        <div class="row">
+          <button type="button" class="btn primary" id="triPlace"></button>
+          <button type="button" class="btn" id="triClear"></button>
+        </div>
+        <div class="readout" id="triOut" aria-live="polite"></div>
+        <p class="note" id="triTip"></p>
+      </div>
+    </aside>
+  </main>
+
+  <section class="explain" id="explain" aria-labelledby="explainH">
+    <h2 id="explainH"></h2>
+    <div class="blocks" id="blocks"></div>
+  </section>
+  <footer class="foot"><p id="footer"></p></footer>
+
+  <script type="module" src="src/app.js"></script>
+</body>
+</html>
