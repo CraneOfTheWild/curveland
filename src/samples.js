@@ -1,6 +1,8 @@
 // Original starter motifs. Strokes are in tile coordinates (texture square [-1,1]^2).
 // The tile polygon has its corners at radius ~ t.rv / t.s in these coordinates.
 
+import { translation, rotation, rotationAbout, hdist } from './geometry/hyperbolic.js';
+
 const polar = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
 
 function arc(r0, r1, a0, a1, n = 24, wob = 0, freq = 3) {
@@ -82,6 +84,7 @@ const makers = {
     }
     return { bg: '#0b2545', strokes: out };
   },
+  fishBird,
   stardust(t) {
     const Rv = t.rv / t.s;
     const rnd = lcg(7);
@@ -99,11 +102,131 @@ const makers = {
   },
 };
 
+// ---------------------------------------------------------------------------------------------
+// Fish and bird: two animals that interlock and fill the whole disk (rotate mode only).
+//
+// In rotate mode the domain is the kite O, M, V, M' (M' = mirror image of M). The kite is split by
+// a curve c from O to V into an upper half (the fish) and a lower half (the bird). Two more curves
+// are free: a from O to M and b from V to M. Their copies a2 = R^-1(a) (R = rotation about O by
+// 2 pi / p) and b2 = (rotation about V)(b) bound the bird, so every edge between two animals is
+// shared, and the fish (bounded by c, b, a) and the bird (bounded by c, a2, b2) tile the plane
+// with no gaps. The curves are designed in a flat "design plane" (x along O to V, y to the left,
+// unit = |OV|) and mapped into the disk with Fermi coordinates along the geodesic O V, so the
+// copies are exact hyperbolic isometries of the drawn curves.
+
+export const FISHBIRD = { p: 6, q: 4 };
+
+function catmull(ctrl, per = 10) {
+  const out = [];
+  const n = ctrl.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = ctrl[Math.max(0, i - 1)]; const p1 = ctrl[i]; const p2 = ctrl[i + 1]; const p3 = ctrl[Math.min(n - 1, i + 2)];
+    for (let j = 0; j < per; j++) {
+      const u = j / per; const u2 = u * u; const u3 = u2 * u;
+      out.push([0, 1].map((k) => 0.5 * ((2 * p1[k]) + (-p0[k] + p2[k]) * u + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * u2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * u3)));
+    }
+  }
+  out.push(ctrl[n - 1]);
+  return out;
+}
+
+/**
+ * Design of the three free curves: offsets [u, off] from the chord (off > 0 is to the left).
+ * a and c: the fish is wide near its head and narrow before its tail, where the bird's wings fit in.
+ * b: the notch between the two tips of the fish tail, which is also the head of the next bird.
+ */
+const FB_DESIGN = {
+  a: [[0, 0], [0.1, 0.005], [0.22, 0.045], [0.36, 0.06], [0.5, 0.025], [0.62, -0.06], [0.7, -0.105], [0.8, -0.085], [0.9, -0.035], [1, 0]],
+  b: [[0, 0], [0.2, 0.03], [0.38, 0.04], [0.475, 0.06], [0.46, 0.13], [0.5, 0.19], [0.56, 0.215], [0.6, 0.3], [0.64, 0.215], [0.7, 0.19], [0.74, 0.13], [0.725, 0.06], [0.82, 0.04], [0.92, 0.02], [1, 0]],
+  c: [[0, 0], [0.1, -0.005], [0.22, -0.045], [0.34, -0.055], [0.46, -0.015], [0.56, 0.045], [0.65, 0.07], [0.76, 0.055], [0.88, 0.025], [1, 0]],
+};
+
+export function fishBirdGeometry(t) {
+  const L = t.dv;
+  const rM = hdist([0, 0], t.M);
+  const sM = Math.atanh(Math.tanh(rM) * Math.cos(t.A));
+  const dM = Math.asinh(Math.sinh(rM) * Math.sin(t.A));
+  const Md = [sM / L, dM / L]; // M in the design plane
+  const toDisk = (x, y) => {
+    const d = y * L;
+    const g = translation([Math.tanh((x * L) / 2), 0])
+      .compose(rotation(d >= 0 ? Math.PI / 2 : -Math.PI / 2))
+      .compose(translation([Math.tanh(Math.abs(d) / 2), 0]));
+    return g.apply([0, 0]);
+  };
+  const chord = (P, Q, offs) => {
+    const dx = Q[0] - P[0]; const dy = Q[1] - P[1];
+    const len = Math.hypot(dx, dy);
+    const nx = -dy / len; const ny = dx / len;
+    return catmull(offs.map(([u, o]) => [P[0] + u * dx + o * nx * len, P[1] + u * dy + o * ny * len]), 12);
+  };
+  const O2 = [0, 0]; const V2 = [1, 0];
+  const a = chord(O2, Md, FB_DESIGN.a).map((q) => toDisk(q[0], q[1]));
+  const b = chord(V2, Md, FB_DESIGN.b).map((q) => toDisk(q[0], q[1]));
+  const c = chord(O2, V2, FB_DESIGN.c).map((q) => toDisk(q[0], q[1]));
+  const R = rotation(2 * t.A);
+  const Mm = [t.M[0], -t.M[1]];
+  let rotV = rotationAbout(t.V, (2 * Math.PI) / t.q);
+  if (hdist(rotV.apply(t.M), Mm) > 1e-6) rotV = rotationAbout(t.V, -(2 * Math.PI) / t.q);
+  const a2 = a.map((z) => R.inverse().apply(z));
+  const b2 = b.map((z) => rotV.apply(z));
+  const rev = (l) => l.slice().reverse();
+  const fish = [...c, ...b.slice(1), ...rev(a).slice(1, -1)];
+  const bird = [...rev(c), ...a2.slice(1), ...rev(b2).slice(1, -1)];
+  return { L, Md, toDisk, chord, a, b, c, a2, b2, R, rotV, fish, bird };
+}
+
+function fishBird(t) {
+  const g = fishBirdGeometry(t);
+  const sc = (pts) => pts.map((z) => [z[0] / t.s, z[1] / t.s]);
+  // details: u = distance from O (1 = on the line between the two far corners), w = 0..1 across
+  const at = (side) => ([u, w]) => g.toDisk(u * (1 - w + w * g.Md[0]), side * u * w * g.Md[1]);
+  // the bird's head, placed relative to the chord V-M that curve b is drawn on
+  const head = ([u, d]) => g.toDisk(1 + u * (g.Md[0] - 1) - d * g.Md[1], u * g.Md[1] + d * (g.Md[0] - 1));
+  const ink = '#1a1c2c';
+  const cream = '#fbeed0';
+  const out = [];
+  const pen = (side) => ({
+    fill: (color, list) => out.push({ ...S(color, 0, sc(list.map(at(side)))), fill: true }),
+    line: (color, w, list) => out.push(S(color, w, sc(catmull(list, 8).map(at(side))))),
+    dot: (color, w, q) => out.push(S(color, w, sc([at(side)(q)]))),
+  });
+  const fish = pen(1);
+  const bird = pen(-1);
+  out.push({ ...S('#e8793a', 0, sc(g.fish)), fill: true });
+  out.push({ ...S('#1f5f8b', 0, sc(g.bird)), fill: true });
+  out.push({ ...S('#ffc845', 0, sc([[0.6, 0.3], [0.555, 0.21], [0.6, 0.19], [0.645, 0.21]].map(head))), fill: true });
+  for (const k of ['a', 'b', 'c']) out.push(S(ink, 0.014, sc(g[k])));
+  // fish, seen from the side: eye, gill, scales, tail rays
+  fish.dot(cream, 0.062, [0.2, 0.64]);
+  fish.dot(ink, 0.032, [0.2, 0.64]);
+  fish.line(ink, 0.012, [[0.29, 0.02], [0.34, 0.5], [0.29, 0.98]]);
+  for (const [u, ws] of [[0.4, [0.2, 0.5, 0.8]], [0.47, [0.35, 0.65]], [0.54, [0.5]]]) {
+    for (const w of ws) fish.line(cream, 0.01, [[u, w - 0.11], [u + 0.045, w], [u, w + 0.11]]);
+  }
+  fish.line(ink, 0.009, [[0.77, 0.64], [0.85, 0.78], [0.92, 0.88]]);
+  fish.line(ink, 0.009, [[0.75, 0.58], [0.82, 0.67], [0.89, 0.75]]);
+  for (const m of [0, 1]) {
+    const f = (w) => (m ? 1 - w : w);
+    // bird, seen from above: wing feathers
+    bird.line(cream, 0.011, [[0.93, f(0.36)], [0.9, f(0.2)], [0.93, f(0.07)]]);
+    bird.line(cream, 0.01, [[0.87, f(0.36)], [0.82, f(0.2)], [0.82, f(0.04)]]);
+    bird.line(cream, 0.01, [[0.81, f(0.37)], [0.75, f(0.22)], [0.73, f(0.04)]]);
+    bird.line(cream, 0.01, [[0.74, f(0.39)], [0.68, f(0.27)], [0.65, f(0.12)]]);
+  }
+  for (const u of [0.535, 0.665]) {
+    out.push(S(cream, 0.034, sc([head([u, 0.13])])), S(ink, 0.018, sc([head([u, 0.14])])));
+  }
+  bird.line(cream, 0.01, [[0.56, 0.5], [0.42, 0.5], [0.26, 0.5]]);
+  return { bg: ink, strokes: out };
+}
+
 export const PRESETS = [
   { id: 'sunflower', p: 7, q: 3, mode: 'rotate', maker: 'sunflower' },
   { id: 'kaleidoscope', p: 5, q: 4, mode: 'mirror', maker: 'kaleidoscope' },
   { id: 'ripples', p: 6, q: 4, mode: 'tile', maker: 'ripples' },
   { id: 'stardust', p: 3, q: 7, mode: 'rotate', maker: 'stardust' },
+  { id: 'fishbird', p: FISHBIRD.p, q: FISHBIRD.q, mode: 'rotate', maker: 'fishBird' },
 ];
 
 export function buildPreset(preset, t) {

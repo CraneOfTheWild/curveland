@@ -10,7 +10,7 @@ Modules do not load over `file://`, so serve the folder:
 
     python3 -m http.server 8000
 
-and open http://localhost:8000/. Use `?lang=nl` or `?lang=en` to force a language; `?preset=sunflower` (also `kaleidoscope`, `ripples`, `stardust`) or `?p=7&q=3&mode=mirror` to deep link. A browser with WebGL2 is required. All URLs are relative, so it works from a subpath.
+and open http://localhost:8000/. Use `?lang=nl` or `?lang=en` to force a language; `?preset=sunflower` (also `kaleidoscope`, `ripples`, `stardust`, `fishbird`) or `?p=7&q=3&mode=mirror` to deep link. A browser with WebGL2 is required. All URLs are relative, so it works from a subpath.
 
 ## Test
 
@@ -49,3 +49,5 @@ Points are complex numbers in the unit disk; an isometry is z -> (a w + b) / (co
 - The arrow keys and Home only walk while the disk has keyboard focus (click the disk first).
 - Whole-tile mirroring needs an even q.
 - PNG export sizes above the GPU's texture limit are not offered; 8192 px is heavy on weak GPUs.
+
+A stroke with `fill: true` is a closed outline that is filled instead of stroked; the `fishbird` preset uses it for two interlocking animals that tile the plane (its strokes are in tile coordinates for the preset's {7,4} rotate group, so changing p, q or mode breaks the tiling).

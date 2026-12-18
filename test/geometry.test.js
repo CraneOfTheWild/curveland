@@ -428,3 +428,91 @@ test('going home with a triangle: reset puts the original points back on the scr
   const home = Iso.identity();
   for (const w of tri) assert.ok(near(home.apply(out.frame.forward(w)), w, 1e-12));
 });
+
+// ---- fish and bird preset ----
+import { fishBirdGeometry, FISHBIRD, PRESETS } from '../src/samples.js';
+
+// signed hyperbolic area of a closed polygon: oint 2(x dy - y dx)/(1 - r^2), counter-clockwise positive
+function hArea(poly) {
+  let s = 0;
+  for (let i = 0; i < poly.length; i++) {
+    const [x1, y1] = poly[i]; const [x2, y2] = poly[(i + 1) % poly.length];
+    const xm = (x1 + x2) / 2; const ym = (y1 + y2) / 2;
+    s += (2 * (xm * (y2 - y1) - ym * (x2 - x1))) / (1 - (xm * xm + ym * ym));
+  }
+  return s;
+}
+function inPoly(pt, poly) {
+  let inside = false;
+  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+    const [xi, yi] = poly[i]; const [xj, yj] = poly[j];
+    if ((yi > pt[1]) !== (yj > pt[1]) && pt[0] < ((xj - xi) * (pt[1] - yi)) / (yj - yi) + xi) inside = !inside;
+  }
+  return inside;
+}
+function segCross(a, b, c, d) {
+  const o = (p, q, r) => (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0]);
+  return o(a, b, c) * o(a, b, d) < 0 && o(c, d, a) * o(c, d, b) < 0;
+}
+function selfCrossings(poly) {
+  let n = 0;
+  for (let i = 0; i < poly.length; i++) {
+    for (let j = i + 2; j < poly.length; j++) {
+      if (i === 0 && j === poly.length - 1) continue;
+      if (segCross(poly[i], poly[(i + 1) % poly.length], poly[j], poly[(j + 1) % poly.length])) n++;
+    }
+  }
+  return n;
+}
+
+test('fishbird: the preset exists and the default preset is unchanged', () => {
+  assert.equal(PRESETS[0].id, 'sunflower');
+  const pr = PRESETS.find((x) => x.id === 'fishbird');
+  assert.ok(pr && pr.p === FISHBIRD.p && pr.q === FISHBIRD.q && pr.mode === 'rotate');
+});
+
+test('fishbird: the two outlines tile the kite and do not self-intersect', () => {
+  const t = makeTiling(FISHBIRD.p, FISHBIRD.q);
+  const g = fishBirdGeometry(t);
+  const kiteArea = t.tileArea / t.p;
+  const aFish = hArea(g.fish); const aBird = hArea(g.bird);
+  assert.ok(aFish > 0 && aBird > 0, 'both outlines are counter-clockwise');
+  assert.ok(Math.abs(aFish + aBird - kiteArea) < 2e-3 * kiteArea, `area ${aFish + aBird} vs kite ${kiteArea}`);
+  assert.equal(selfCrossings(g.fish), 0);
+  assert.equal(selfCrossings(g.bird), 0);
+  assert.equal(segCross(g.fish[0], g.fish[1], g.bird[0], g.bird[1]), false);
+});
+
+test('fishbird: random points are covered by exactly one animal under the group', () => {
+  const t = makeTiling(FISHBIRD.p, FISHBIRD.q);
+  const g = fishBirdGeometry(t);
+  const els = enumerateElements(t, 'rotate', 4, 20000);
+  let tested = 0;
+  for (let k = 0; k < 600; k++) {
+    const z = randPoint(0.8);
+    let count = 0;
+    for (const e of els) {
+      const w = e.inverse().apply(z);
+      if (inPoly(w, g.fish)) count++;
+      if (inPoly(w, g.bird)) count++;
+    }
+    assert.equal(count, 1, `point ${z} covered ${count} times`);
+    tested++;
+  }
+  assert.equal(tested, 600);
+});
+
+test('painter: filled strokes paint copies, and culling keeps every visible one', () => {
+  const N = 256;
+  const t = makeTiling(7, 4);
+  const els = paintElements(t, 'rotate');
+  const g = fishBirdGeometry(t);
+  const pts = g.fish.map((z) => [z[0] / t.s, z[1] / t.s]);
+  const st = { color: '#f80', width: 0, pts, eraser: false, fill: true };
+  const a = recordingCtx(); const b = recordingCtx();
+  let fa = 0; let fb = 0;
+  a.fill = () => { fa++; }; b.fill = () => { fb++; };
+  paintSegments(a, N, t, els, st, 0, pts.length - 1, true);
+  paintSegments(b, N, t, els, st, 0, pts.length - 1, false);
+  assert.ok(fa > 10 && fb >= fa, `culled ${fa}, unculled ${fb}`);
+});

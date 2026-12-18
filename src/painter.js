@@ -125,10 +125,40 @@ function drawRun(ctx, m, width, half) {
   ctx.fill(quads);
 }
 
+/**
+ * Filled shape: the points form a closed outline, painted as a solid polygon under every element.
+ * A copy that has a corner outside the disk is skipped as a whole (a partial polygon would be wrong).
+ */
+function paintFilled(ctx, half, s, keep, raw) {
+  const closed = subdivide([...raw, raw[0]]);
+  const margin = 1.15;
+  for (const g of keep) {
+    const m = closed.map((w) => mapPoint(g, s, w));
+    if (m.some((q) => !q)) continue;
+    if (!m.some((q) => Math.abs(q.x) < margin && Math.abs(q.y) < margin)) continue;
+    const path = new Path2D();
+    m.forEach((q, i) => {
+      const x = (q.x + 1) * half;
+      const y = (1 - q.y) * half;
+      if (i) path.lineTo(x, y); else path.moveTo(x, y);
+    });
+    path.closePath();
+    ctx.fill(path);
+  }
+}
+
 /** Paint points pts[from-1..to] of a stroke (or its first dot) under all elements. */
 export function paintSegments(ctx, N, t, elements, st, from, to, cull = true) {
   const half = N / 2;
   const s = t.s;
+  if (st.fill) {
+    // a filled shape is always painted whole (a fill stroke never grows point by point)
+    if (st.pts.length < 3) return;
+    style(ctx, st);
+    paintFilled(ctx, half, s, cull ? cullElements(t, elements, st.pts, 0) : elements, st.pts);
+    ctx.globalCompositeOperation = 'source-over';
+    return;
+  }
   const raw = st.pts.slice(Math.max(0, from - 1), to + 1);
   if (!raw.length) return;
   style(ctx, st);

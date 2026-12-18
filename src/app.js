@@ -97,6 +97,23 @@ function applyLang() {
   setText('triClear', L.triClear);
   setText('triTip', L.triTip);
   setText('explainH', L.explainTitle);
+  setText('paperH', L.paperTitle);
+  setText('paperIntro', L.paperIntro);
+  setText('paperRule', L.paperRule);
+  ['five', 'six', 'seven'].forEach((k, i) => {
+    const c = L.paperCards[i];
+    setText(`paper-${k}-h`, c.h);
+    setText(`paper-${k}-sum`, c.sum);
+    setText(`paper-${k}-txt`, c.txt);
+    setText(`paper-${k}-cap`, c.cap);
+    document.querySelector(`.pcard.${k} svg`).setAttribute('aria-label', c.label);
+  });
+  setText('paperStepsH', L.paperStepsH);
+  $('paperSteps').replaceChildren(...L.paperSteps.map((s) => Object.assign(document.createElement('li'), { textContent: s })));
+  setText('paperTip', L.paperTip);
+  setText('paperHonest', L.paperHonest);
+  setText('paperGoText', L.paperGoText);
+  setText('paperGo', L.paperGo);
   setText('footer', L.footer);
   $('blocks').innerHTML = '';
   for (const [h, p] of L.blocks) {
@@ -837,6 +854,15 @@ function initTabs() {
 }
 
 function initTilingUi() {
+  $('paperGo').addEventListener('click', () => {
+    setPQ(3, 7, 'q');
+    state.edges = true;
+    $('edgesChk').checked = true;
+    requestFrame(false);
+    flash(T().paperGoDone);
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    $('diskWrap').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+  });
   $('pSel').addEventListener('change', (e) => setPQ(Number(e.target.value), state.q, 'p'));
   $('qSel').addEventListener('change', (e) => setPQ(state.p, Number(e.target.value), 'q'));
   document.querySelectorAll('.mode input').forEach((inp, i) => inp.addEventListener('change', () => setMode(MODES[i])));

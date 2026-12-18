@@ -140,6 +140,30 @@ select { font: 600 1rem var(--sans); padding: 8px 10px; border-radius: 10px; bor
 .blocks { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px 32px; }
 .blocks h3 { font-family: var(--serif); font-size: 1.15rem; margin: 0 0 4px; color: var(--gold); }
 .blocks p { margin: 0; color: #d3d0e8; }
+.paper { max-width: 1100px; margin: 24px auto 0; padding: 36px clamp(14px, 3vw, 36px) 12px; border-top: 1px solid rgba(255,255,255,.12); }
+.paper h2 { font-family: var(--serif); font-style: italic; font-size: clamp(1.5rem, 3vw, 2rem); margin: 0 0 14px; color: #fbf6e8; }
+.paper h3 { font-family: var(--serif); font-size: 1.2rem; margin: 0 0 6px; }
+.plead { margin: 0 0 10px; color: #d3d0e8; max-width: 70ch; }
+.plead.rule { color: #fbf6e8; font-weight: 600; }
+.pcards { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; margin: 20px 0 28px; }
+.pcard { background: var(--paper); color: var(--text); border-radius: 18px; padding: 16px 18px 18px; min-width: 0; }
+.pcard figure { margin: 0 0 8px; }
+.pcard .pic { display: block; width: 100%; max-width: 280px; height: auto; margin: 0 auto; }
+.pcard .pic text { font: 700 12px var(--sans); fill: #1d2036; pointer-events: none; }
+.pcard .pic text.gap { font-size: 11px; }
+.pcard figcaption { font-size: .82rem; color: var(--muted); text-align: center; margin-top: 4px; }
+.pcard p { margin: 0 0 8px; font-size: .95rem; }
+.pcard .psum { font-weight: 800; font-variant-numeric: tabular-nums; color: var(--coral-d); font-size: 1.05rem; }
+.pmake { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 24px 36px; align-items: start; }
+.pmake ol { margin: 0 0 12px; padding-left: 1.3em; color: #d3d0e8; }
+.pmake li { margin-bottom: 4px; }
+.pmake h3 { color: var(--gold); }
+.pmake .note { color: #a9a7c8; }
+.ptip { margin: 0 0 8px; padding: 10px 14px; border-left: 4px solid var(--teal); background: rgba(255,255,255,.06); border-radius: 0 10px 10px 0; color: #ebe7f5; }
+.pgo { background: var(--ink-2); border: 1px solid rgba(255,255,255,.14); border-radius: 18px; padding: 16px 18px; }
+.pgo p { margin: 0 0 12px; color: #d3d0e8; }
+@media (max-width: 900px) { .pcards, .pmake { grid-template-columns: 1fr; } }
+
 .foot { text-align: center; color: #9b99bd; padding: 26px 16px 40px; font-size: .88rem; }
 
 /* overlay (triangle) */
