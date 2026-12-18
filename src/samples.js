@@ -85,6 +85,18 @@ const makers = {
     return { bg: '#0b2545', strokes: out };
   },
   fishBird,
+  // One plain triangle with straight (geodesic) sides, a little smaller than the tile so the
+  // background shows as a line between the triangles.
+  triangle(t) {
+    const d = Math.tanh(2 * Math.atanh(t.rm) * 0.88); // tanh of the distance from centre to side
+    const pts = [];
+    for (let i = 0; i < t.p * 24; i++) {
+      const a = (2 * t.A * i) / 24; // corner at 0, side midpoint at t.A
+      const r = Math.atanh(d / Math.cos((a % (2 * t.A)) - t.A));
+      pts.push(polar(Math.tanh(r / 2) / t.s, a));
+    }
+    return { bg: '#fbf3e0', strokes: [{ ...S('#d1495b', 0, pts), fill: true }] };
+  },
   stardust(t) {
     const Rv = t.rv / t.s;
     const rnd = lcg(7);
@@ -227,6 +239,7 @@ export const PRESETS = [
   { id: 'ripples', p: 6, q: 4, mode: 'tile', maker: 'ripples' },
   { id: 'stardust', p: 3, q: 7, mode: 'rotate', maker: 'stardust' },
   { id: 'fishbird', p: FISHBIRD.p, q: FISHBIRD.q, mode: 'rotate', maker: 'fishBird' },
+  { id: 'triangle', p: 3, q: 7, mode: 'rotate', maker: 'triangle' },
 ];
 
 export function buildPreset(preset, t) {

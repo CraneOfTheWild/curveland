@@ -430,7 +430,7 @@ test('going home with a triangle: reset puts the original points back on the scr
 });
 
 // ---- fish and bird preset ----
-import { fishBirdGeometry, FISHBIRD, PRESETS } from '../src/samples.js';
+import { buildPreset, fishBirdGeometry, FISHBIRD, PRESETS } from '../src/samples.js';
 
 // signed hyperbolic area of a closed polygon: oint 2(x dy - y dx)/(1 - r^2), counter-clockwise positive
 function hArea(poly) {
@@ -515,4 +515,15 @@ test('painter: filled strokes paint copies, and culling keeps every visible one'
   paintSegments(a, N, t, els, st, 0, pts.length - 1, true);
   paintSegments(b, N, t, els, st, 0, pts.length - 1, false);
   assert.ok(fa > 10 && fb >= fa, `culled ${fa}, unculled ${fb}`);
+});
+
+test('triangle: the preset is one filled outline that stays inside the {3,7} tile', () => {
+  const pr = PRESETS.find((x) => x.id === 'triangle');
+  const t = makeTiling(pr.p, pr.q);
+  const { strokes } = buildPreset(pr, t);
+  assert.equal(strokes.length, 1);
+  assert.ok(strokes[0].fill);
+  const radii = strokes[0].pts.map(([x, y]) => Math.hypot(x, y) * t.s);
+  assert.ok(radii.every((r) => Number.isFinite(r) && r < t.rv));
+  assert.ok(Math.min(...radii) < t.rm); // side midpoints lie inside the tile's sides
 });
