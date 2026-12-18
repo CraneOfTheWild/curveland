@@ -12,6 +12,8 @@ Modules do not load over `file://`, so serve the folder:
 
 and open http://localhost:8000/. Use `?lang=nl` or `?lang=en` to force a language; `?preset=sunflower` (also `kaleidoscope`, `ripples`, `stardust`, `fishbird`, `triangle`) or `?p=7&q=3&mode=mirror` to deep link. A browser with WebGL2 is required. All URLs are relative, so it works from a subpath.
 
+To copy the app into the portfolio site (Hugo), run `tools/install-to-site.sh <site-root>`; it replaces only `static/project/curveland/app/` there.
+
 ## Test
 
     npm test            # node --test test/*.test.js, needs Node 22, no dependencies
@@ -33,6 +35,7 @@ Rendered check that the shader and the JS fold agree (needs Playwright and Chrom
 - `src/geometry/tiling.js`: {p,q} tilings, symmetry modes, folding, view reduction (pure maths)
 - `src/geometry/hyperbolic.glsl.js`: GLSL mirror of the folding code
 - `src/painter.js`: paints vector strokes under group elements into the tile
+- `src/spaces.js`, `src/geometry/regular.js`: the "three kinds of space" section (`#spaces`): a table of {p,q} for p, q = 3..7 and a viewer card (turnable sphere, flat tiling, or a button that shows a hyperbolic {p,q} in the disk); the maths (kinds, facts, sphere and flat tilings) is pure and tested in `test/regular.test.js`
 - `src/editor.js`, `src/samples.js`, `src/i18n.js`: editor overlay, presets, NL/EN texts
 - `test/`, `tests-browser/`: unit tests and the rendered agreement test
 - `docs/adr/`: architecture decisions

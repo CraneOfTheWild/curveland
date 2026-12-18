@@ -5,6 +5,7 @@ import { HyperRenderer, webgl2Available } from './render.js';
 import { paintElements, paintSegments, paintAll, reachTile } from './painter.js';
 import { PRESETS, buildPreset } from './samples.js';
 import { STRINGS, NAMES, detectLang } from './i18n.js';
+import { initSpaces, setSpacesLang } from './spaces.js';
 import { toTileCoords, drawGuides } from './editor.js';
 
 const $ = (id) => document.getElementById(id);
@@ -114,6 +115,7 @@ function applyLang() {
   setText('paperHonest', L.paperHonest);
   setText('paperGoText', L.paperGoText);
   setText('paperGo', L.paperGo);
+  setSpacesLang(state.lang);
   setText('footer', L.footer);
   $('blocks').innerHTML = '';
   for (const [h, p] of L.blocks) {
@@ -853,16 +855,19 @@ function initTabs() {
   });
 }
 
+// Show the tiling {p,q} in the disk (used by the paper section and the three-kinds-of-space section).
+function showInDisk(p, q, message) {
+  setPQ(p, q, 'q');
+  state.edges = true;
+  $('edgesChk').checked = true;
+  requestFrame(false);
+  flash(message);
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  $('diskWrap').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
+}
+
 function initTilingUi() {
-  $('paperGo').addEventListener('click', () => {
-    setPQ(3, 7, 'q');
-    state.edges = true;
-    $('edgesChk').checked = true;
-    requestFrame(false);
-    flash(T().paperGoDone);
-    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    $('diskWrap').scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'center' });
-  });
+  $('paperGo').addEventListener('click', () => showInDisk(3, 7, T().paperGoDone));
   $('pSel').addEventListener('change', (e) => setPQ(Number(e.target.value), state.q, 'p'));
   $('qSel').addEventListener('change', (e) => setPQ(state.p, Number(e.target.value), 'q'));
   document.querySelectorAll('.mode input').forEach((inp, i) => inp.addEventListener('change', () => setMode(MODES[i])));
@@ -877,6 +882,7 @@ function main() {
   initTabs();
   initTilingUi();
   glOk = webgl2Available();
+  initSpaces({ onShow: showInDisk, canShow: glOk });
   if (!glOk) {
     $('noGl').hidden = false;
     document.querySelectorAll('.disk-wrap canvas').forEach((c) => (c.hidden = true));
