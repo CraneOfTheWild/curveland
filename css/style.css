@@ -94,7 +94,18 @@ h1 { font-family: var(--serif); font-weight: 600; font-style: italic; font-size:
 .editor.move > canvas { cursor: move; }
 .editor.shape > canvas { cursor: default; touch-action: auto; }
 .editor > svg.handles { display: none; }
-.editor.shape > svg.handles { display: block; overflow: visible; }
+.editor.shape > svg.handles { display: none; } /* the coarse drag handles are replaced by drawing (shapeui.js, ADR 0006) */
+.editor > svg.sketch { display: none; }
+.editor.shape > svg.sketch { display: block; pointer-events: auto; touch-action: none; cursor: crosshair; }
+.editor.fine > svg.handles { display: none; }
+.sk-kite { fill: rgba(255,255,255,.12); stroke: rgba(255,255,255,.55); stroke-width: 1px; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; pointer-events: none; }
+.sk-sel { fill: none; stroke: var(--coral); stroke-width: 3.5px; stroke-opacity: .9; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 1.5px #000a); }
+.sk-prev { fill: none; stroke: #fff; stroke-width: 3px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 2px #000); }
+.sk-hit { fill: transparent; cursor: grab; }
+.sk-pt { fill: var(--gold); stroke: #1d2036; stroke-width: 1.5px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.sk-pt.sel { fill: #fff; stroke: var(--coral); stroke-width: 3px; }
+.sk-pt.centre { fill: #ccc; }
+.zoomrow { display: inline-flex; gap: 6px; flex-wrap: wrap; }
 .editor.shape > svg.handles .hnd { pointer-events: visiblePainted; cursor: grab; touch-action: none; outline: none; }
 .hnd .hit { fill: transparent; }
 .hnd .vis { fill: var(--gold); stroke: #1d2036; stroke-width: 1.5px; vector-effect: non-scaling-stroke; }

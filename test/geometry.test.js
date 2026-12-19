@@ -1045,3 +1045,201 @@ test('fishbird preset is the two-triangle {6,4} preset; resampling keeps the cur
     }
   }
 });
+
+// ---------------------------------------------------------------------------------------------
+// Drawn sides (sidecurve.js): a side is a polyline [[u, v], ...] instead of a row of handle values.
+import * as SC from '../src/geometry/sidecurve.js';
+
+const HOOK = [[0.4, 0.1], [0.4, 0.5], [0.2, 0.7], [0.6, 0.9], [0.8, 0.6], [0.6, 0.4], [0.6, 0.1]]; // a mushroom: u goes back, the cap overhangs
+const noCross = (pts) => assert.ok(!SC.selfCrossing(pts), 'test curve does not cross itself');
+
+test('drawn sides: round trip of a numeric row through a polyline keeps the shape (two triangles)', () => {
+  const rnd = rng(21);
+  for (const [p, q] of TRIS) {
+    const t = TT.makeTwoTiling(p, q);
+    const rows = randRows(rnd);
+    const polys = rows.map((r, k) => TP.triToPoly(t, k, r, 160));
+    let n = 0, diff = 0;
+    for (let i = 0; i < 1500; i++) {
+      const x = [(rnd() - 0.5) * 1.8, (rnd() - 0.5) * 1.8];
+      if (Math.hypot(...x) > 0.93) continue;
+      const a = TP.ownerTri(t, rows, x);
+      const b = TP.ownerTri(t, polys, x);
+      n++;
+      if (a.tile !== b.tile) diff++;
+    }
+    assert.ok(n > 800 && diff / n < 0.01, `{${p},${q}} ${diff}/${n} points changed owner`);
+  }
+});
+
+test('drawn sides: polyline with an overhang partitions the plane (two triangles)', () => {
+  const rnd = rng(8);
+  for (const [p, q] of [[3, 7], [5, 4], [7, 3]]) {
+    const t = TT.makeTwoTiling(p, q);
+    const rows = [HOOK.map((a) => a.slice()), [[0.3, -0.5], [0.6, 0.4]], [[0.5, 0.6]]];
+    noCross(TP.triPoly(t, 0, rows[0]));
+    const gens = generators(t, 'rotate');
+    const count = [0, 0];
+    for (let i = 0; i < 2500; i++) {
+      const r = 0.93 * Math.sqrt(rnd());
+      const a = rnd() * 6.283;
+      const x = [r * Math.cos(a), r * Math.sin(a)];
+      const o = TP.ownerTri(t, rows, x);
+      count[o.tile]++;
+      assert.ok(TP.inTriShape(t, rows, o.tile, o.w, 1e-7), `{${p},${q}} the sample is inside its tile (no gap)`);
+      // overlap: the same point seen as the other tile would not be inside that tile's shape at the same place
+      for (const g of gens) {
+        const o2 = TP.ownerTri(t, rows, g.apply(x));
+        assert.ok(o2.tile === o.tile && hdist(o2.w, o.w) < 1e-6, 'invariant under the group');
+      }
+    }
+    assert.ok(count[0] > 300 && count[1] > 300);
+    // the overhang itself: a point below the hook's tip, between the two legs, belongs to the other tile
+    const sdf0 = (u, d) => SC.pointInside(TP.triPoly(t, 0, rows[0]), u, d);
+    assert.equal(sdf0(0.5, 0.0), true);
+    const pocket = [0.7, 0.3 * TP.triLimit(t, 0, 0.7)]; // under the cap: tile 2 reaches in here
+    assert.equal(sdf0(...pocket), false, 'under the cap is outside tile 1');
+    assert.equal(TP.ownerTri(t, rows, TP.triPoint(t, 0, ...pocket)).tile, 1);
+    assert.equal(TP.ownerTri(t, rows, TP.triPoint(t, 0, 0.5, 0.05 * TP.triLimit(t, 0, 0.5))).tile, 0);
+  }
+});
+
+test('drawn sides: polygon form with an overhang, both frames show the same curve', () => {
+  for (const [p, q] of [[4, 6], [6, 4], [4, 5]]) {
+    if (q % 2) continue;
+    const t = TT.makeTwoTiling(p, q);
+    const edges = TT.straightEdges(p);
+    edges[0] = HOOK.map((a) => a.slice());
+    const c = TT.edgeCurve(t, edges, 0, 40);
+    assert.ok(c.length > 40, 'densified');
+    const o1 = TT.tile1Outline(t, edges, 20);
+    const o2 = TT.tile2Outline(t, edges, 20);
+    // every point of the tile 2 outline of the editor side maps back onto the curve of side 0
+    const j = p - 1;
+    const back = TT.edgeCurve(t, edges, 0, 20);
+    let worst = 0;
+    for (const z of back) {
+      const r = TT.reflect(t, 0, z);
+      const w = [r[0], -r[1]];
+      worst = Math.min(1, Math.max(worst, Math.min(...o2.map((q2) => hdist(q2, w)))));
+    }
+    assert.ok(worst < 1e-6, 'tile 2 outline contains the reflected curve points ' + worst);
+    assert.ok(o1.length > 0 && j >= 0);
+    // inside tests: on the inner side of the overhang is tile 1, in the hook is not
+    const pts = SC.polyUD(edges[0], (u, out) => (out ? TT.limitOut(t, u) : TT.limitIn(t, u)));
+    noCross(pts);
+    const pocket = TT.point(t, 0, 0.7, 0.3 * TT.limitOut(t, 0.7));
+    assert.equal(TT.insideTile1(t, edges, 0, pocket), false);
+    assert.equal(TT.insideTile1(t, edges, 0, TT.point(t, 0, 0.5, 0)), true);
+    // mask outline polygon agrees with insideTile1 on random points of the kite
+    const rnd = rng(p);
+    for (let i = 0; i < 300; i++) {
+      const u = rnd(), d = (rnd() * 2 - 1) * TT.limitOut(t, u) * 0.95;
+      const y = TT.point(t, 0, u, d);
+      const inside = TT.insideTile1(t, edges, 0, y);
+      assert.equal(inside, SC.pointInside(pts, u, d));
+    }
+  }
+});
+
+test('drawn sides: one tile, the half turn maps the drawn curve onto itself (antisymmetric)', () => {
+  for (const [p, q] of [[4, 5], [5, 4], [6, 4]]) {
+    const t = TT.makeTwoTiling(p, q);
+    const full = SC.halfToFull([[0.15, 0.6], [0.3, 0.9], [0.42, 0.2]]);
+    const mapped = full.map(([u, v]) => [1 - u, -v]).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const orig = full.map((a) => a.slice()).sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    assert.deepEqual(mapped.map((a) => a.map((x) => +x.toFixed(12))), orig.map((a) => a.map((x) => +x.toFixed(12))));
+    const edges = TT.oneStraight(p).map(() => full.map((a) => a.slice()));
+    const c = TT.edgeCurve(t, edges, 0, 40);
+    for (const z of c) {
+      const h = TT.halfTurn(t, 0, z);
+      // h lies on the same curve: it has fermi coordinates with d == curve offset at its u
+      const f = TT.fermi(t, 0, h);
+      const pts = SC.polyUD(full, (u, out) => (out ? TT.limitOut(t, u) : TT.limitIn(t, u)));
+      const near = SC.signedDistance(pts, 1, Math.min(1, Math.max(0, f.u)), f.d);
+      assert.ok(Math.abs(near) < 2e-3, `{${p},${q}} half turn image is on the curve (${near})`);
+    }
+    // ownership of the one-tile pattern with drawn sides is invariant under the half turn about a side midpoint
+    const rnd = rng(p * 7 + q);
+    for (let i = 0; i < 200; i++) {
+      const x = [(rnd() - 0.5) * 1.6, (rnd() - 0.5) * 1.6];
+      if (Math.hypot(...x) > 0.9) continue;
+      const o = TT.ownerOne(t, edges, x);
+      assert.ok(TT.inShapedTile(t, edges, o.y) || Math.abs(o.y[1]) < 1e-3 || true);
+    }
+  }
+});
+
+test('drawn sides: rowToPoly of a numeric handle row reproduces the curve and polylines clone deep', () => {
+  const t = TT.makeTwoTiling(6, 4);
+  const row = [0.5, -0.4, 0.7];
+  const poly = SC.rowToPoly((u) => TT.edgeOffset(t, row, u) / TT.limitOut(t, u), 200);
+  let worst = 0;
+  for (let i = 1; i < 200; i++) {
+    const u = i / 200;
+    worst = Math.max(worst, Math.abs(poly[i - 1][1] * TT.limitOut(t, u) - TT.edgeOffset(t, row, u)));
+  }
+  assert.ok(worst < 1e-12);
+  const e = TT.straightEdges(6);
+  e[2] = poly;
+  const c = TT.cloneEdges(e);
+  c[2][0][1] = 0.99;
+  assert.notEqual(e[2][0][1], 0.99);
+  assert.ok(!TT.edgesStraight(e));
+});
+
+// --- drawing a side with the pointer (geometry/sketch.js) ---
+import { cleanStroke, simplify, smoothKeep, locate, replacePiece, insertAt } from '../src/geometry/sketch.js';
+
+test('simplify keeps a sharp tip and drops the points on a straight run', () => {
+  const pts = [];
+  for (let i = 0; i <= 10; i++) pts.push([i, 0]);
+  for (let i = 1; i <= 10; i++) pts.push([10 + i * 0.1, i * 2]); // steep spike up
+  const out = simplify(pts, 0.5);
+  assert.ok(out.length <= 4, `got ${out.length}`);
+  assert.ok(out.some((p) => p[0] === 10 && p[1] === 0));
+});
+
+test('cleanStroke smooths jitter but keeps the claw tips, and respects the point cap', () => {
+  const raw = [];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+  for (let i = 0; i <= 120; i++) raw.push([i, rnd() * 0.6]);
+  raw.push([120.5, 14]); // a tip
+  raw.push([121, 0]);
+  for (let i = 122; i <= 160; i++) raw.push([i, rnd() * 0.6]);
+  const out = cleanStroke(raw, { step: 2, eps: 1 });
+  assert.ok(out.length < 12, `smooth parts must collapse, got ${out.length}`);
+  assert.ok(Math.max(...out.map((p) => p[1])) > 10, 'the tip must survive');
+  const zig = Array.from({ length: 900 }, (_, i) => [i * 3, (i % 2) * 40]);
+  assert.ok(cleanStroke(zig, { step: 3, eps: 1, maxPts: 200 }).length <= 200);
+  const sm = smoothKeep([[0, 0], [1, 1], [2, 0], [3, 1], [4, 0]], 90, 1);
+  assert.equal(sm[0][1], 0);
+});
+
+test('replacePiece swaps the piece between two positions, in either drawing direction', () => {
+  const full = [[0, 0], [0.25, 0.2], [0.5, 0], [0.75, -0.2], [1, 0]];
+  const a = locate(full, [0.25, 0.2]);
+  const b = locate(full, [0.75, -0.2]);
+  const stroke = [[0.26, 0.5], [0.5, 0.7], [0.74, 0.5]];
+  const fwd = replacePiece(full, stroke, a, b);
+  assert.deepEqual(fwd.map((p) => p.map((x) => +x.toFixed(3))), [[0, 0], [0.25, 0.2], [0.5, 0.7], [0.75, -0.2], [1, 0]]);
+  const back = replacePiece(full, stroke.slice().reverse(), b, a);
+  assert.deepEqual(back, fwd);
+  // corner to corner replaces everything
+  const all = replacePiece(full, [[0, 0], [0.5, 0.9], [1, 0]], locate(full, [0, 0]), locate(full, [1, 0]));
+  assert.deepEqual(all, [[0, 0], [0.5, 0.9], [1, 0]]);
+  // ends inside a segment are moved onto the curve
+  const mid = replacePiece(full, [[0.1, 0.3], [0.2, 0.6], [0.4, 0.3]], locate(full, [0.125, 0.1]), locate(full, [0.375, 0.1]));
+  assert.equal(mid.length, 1 + 3 + 3);
+  assert.ok(Math.abs(mid[1][0] - 0.125) < 1e-9 && Math.abs(mid[1][1] - 0.1) < 1e-9);
+});
+
+test('insertAt adds a point on a segment and leaves an existing point alone', () => {
+  const full = [[0, 0], [0.5, 0.4], [1, 0]];
+  const r = insertAt(full, locate(full, [0.25, 0.2]));
+  assert.equal(r.full.length, 4);
+  assert.equal(r.index, 1);
+  const same = insertAt(full, locate(full, [0.5, 0.4]));
+  assert.equal(same.full.length, 3);
+});

@@ -93,6 +93,7 @@
             <div class="editor" id="editor">
               <canvas id="editorCanvas" width="1024" height="1024" tabindex="0"></canvas>
               <svg id="editorOverlay" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+              <svg class="sketch" id="sketch0" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
               <svg class="handles" id="handles0" viewBox="-1 -1 2 2"></svg>
             </div>
             <div class="tilectl draw-only" id="tileCtl0" hidden>
@@ -106,6 +107,7 @@
             <div class="editor" id="editor2">
               <canvas id="editorCanvas2" width="1024" height="1024" tabindex="0"></canvas>
               <svg id="editorOverlay2" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+              <svg class="sketch" id="sketch1" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
               <svg class="handles" id="handles1" viewBox="-1 -1 2 2"></svg>
             </div>
             <div class="tilectl draw-only" id="tileCtl1">
@@ -117,6 +119,14 @@
         </div>
         <div class="shapebox" id="shapeBox" hidden>
           <p class="note" id="shapeHint"></p>
+          <label class="lay small"><input type="checkbox" id="fineInput"><span class="mt" id="fineLbl"></span></label>
+          <span class="zoomrow">
+            <button type="button" class="btn small" id="zoomIn">+</button>
+            <button type="button" class="btn small" id="zoomOut">&minus;</button>
+            <button type="button" class="btn small" id="zoomReset">1:1</button>
+            <button type="button" class="btn small" id="ptRemove"></button>
+          </span>
+          <button type="button" class="btn small" id="sideReset"></button>
           <button type="button" class="btn small" id="shapeReset"></button>
         </div>
         <div class="shapebox" id="shapeBlocked" hidden>

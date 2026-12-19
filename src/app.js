@@ -9,7 +9,9 @@ import { STRINGS, NAMES, detectLang } from './i18n.js';
 import { initSpaces, setSpacesLang } from './spaces.js';
 import { toTileCoords, drawGuides, drawGuidesTwo, drawGuidesTri, NS } from './editor.js';
 import { planGoto, viewAt } from './geometry/goto.js';
-import { N_TRI, straightTri, cloneTri, triStraight, triOffset, triLimit, triPoint, triCurve, triHandleU, triHandleValueAt, triUniforms, triResample } from './geometry/tripair.js';
+import { isPoly } from './geometry/sidecurve.js';
+import { initShapeUi } from './shapeui.js';
+import { N_TRI, straightTri, cloneTri, triStraight, triOffset, triLimit, triPoint, triCurve, triHandleU, triHandleValueAt, triUniforms } from './geometry/tripair.js';
 
 const $ = (id) => document.getElementById(id);
 const N_TILE = 1024;
@@ -374,6 +376,7 @@ function drawEditorGuides() {
   }
   zoomEditors();
   positionHandles();
+  if (shapeUi) shapeUi.render();
 }
 
 // The triangle form fills only a part of the tile square: show that part large. The canvas and both
@@ -397,12 +400,15 @@ function triWindow() {
   return { h, cx, cy };
 }
 
+const baseWindow = () => (tri() ? triWindow() : { h: 1, cx: 0, cy: 0 });
+const editorWindow = (i = 0) => (shapeUi && state.step === 'shape' && canShape() ? shapeUi.windowFor(i, baseWindow()) : baseWindow());
+
 function zoomEditors() {
-  const w = tri() ? triWindow() : null;
   for (let i = 0; i < 2; i++) {
-    const els = [edCanvas(i), edOverlay(i), $('handles' + i)];
+    const w = editorWindow(i);
+    const els = [edCanvas(i), edOverlay(i), $('sketch' + i), $('handles' + i)];
     for (const el of els) {
-      if (!w) { el.style.cssText = ''; continue; }
+      if (!tri() && w.h >= 1) { el.style.cssText = ''; continue; }
       const size = 100 / w.h;
       el.style.inset = 'auto';
       el.style.width = el.style.height = size.toFixed(3) + '%';
@@ -668,6 +674,7 @@ function setTool(tool) {
 function setStep(step) {
   if (state.step === step) return;
   state.step = step;
+  if (shapeUi) shapeUi.reset();
   syncStepUi();
   drawEditorGuides();
   requestFrame(false);
@@ -685,7 +692,9 @@ function syncStepUi() {
   $('shapeBox').hidden = !(shape && can);
   $('shapeBlocked').hidden = !(shape && !can);
   for (let i = 0; i < 2; i++) edBox(i).classList.toggle('shape', shape && can);
-  setText('shapeHint', tri() ? L.shapeHintTri : state.two ? L.shapeHintTwo(state.p) : L.shapeHintOne(state.p));
+  setText('shapeHint', (tri() ? L.shapeHintTri : state.two ? L.shapeHintTwo(state.p) : L.shapeHintOne(state.p)) + ' ' + L.shapeDraw);
+  for (const [id, key] of [['fineLbl', 'fineLbl'], ['sideReset', 'shapeSideReset'], ['ptRemove', 'ptRemove']]) setText(id, L[key]);
+  for (const [id, key] of [['zoomIn', 'zoomInLbl'], ['zoomOut', 'zoomOutLbl'], ['zoomReset', 'zoomResetLbl']]) $(id).setAttribute('aria-label', L[key]);
   setText('shapeBlockedText', L.shapeBlocked);
   setText('shapeToRotate', L.shapeToRotate);
   setText('shapeToTwo', L.shapeToTwo);
@@ -776,6 +785,17 @@ function initEditorCanvas(i) {
 function initEditor() {
   initEditorCanvas(0);
   initEditorCanvas(1);
+  shapeUi = initShapeUi({
+    state, t: () => t, tri, nTiles, edCanvas, edBox, T, flash, canShape,
+    rowOf: (k) => (tri() ? state.triRows[k] : state.edges2[k]),
+    snap: () => cloneEdges(state.edges2),
+    pushUndo: (before) => history.push(() => { state.edges2 = before; edgesChanged(false); }),
+    setSide, straighten: straightenSide, sideStraight,
+    baseWindow, window: editorWindow,
+    zoomed: () => { zoomEditors(); positionHandles(); shapeUi.render(); },
+    refresh: () => shapeUi.render(),
+    requestHq: () => requestFrame(false),
+  });
 
   // tools
   document.querySelectorAll('.tool[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
@@ -824,7 +844,7 @@ function initEditor() {
     history.push(() => { state.edges2 = before; edgesChanged(false); });
     edgesChanged(false);
   });
-  const ro = new ResizeObserver(() => positionHandles());
+  const ro = new ResizeObserver(() => { positionHandles(); if (shapeUi) shapeUi.render(); });
   ro.observe($('editor'));
   ro.observe($('editor2'));
 
@@ -886,11 +906,13 @@ function setColor(c) {
 // Each tile shows handles on its own outline. A handle slides along the normal of the edge (see
 // twotile.js); tile 2 sees every edge the other way round, so its side and handle numbers are mirrored.
 let handleEls = [[], []];
+let shapeUi = null; // freehand drawing and fine-tuning of the sides (shapeui.js)
 let shapeDrag = null;
 let lastEdit = null;
 
 function buildHandles() {
   const n = rowLen();
+  if (shapeUi) shapeUi.reset();
   for (let tile = 0; tile < 2; tile++) {
     const svg = $('handles' + tile);
     svg.replaceChildren();
@@ -939,12 +961,10 @@ const sideOf = (tile, j) => (tri() ? j : editorSide(state.p, tile, j));
 const handleOf = (tile, idx) => (tri() ? idx : editorHandle(tile, idx));
 // Normalised value of handle i of side k (a preset's finer curve is read at the handle's place).
 function edgeVal(k, i) {
-  if (!tri()) return state.edges2[k][i];
+  if (!tri()) return isPoly(state.edges2[k]) ? 0 : state.edges2[k][i];
   const row = state.triRows[k];
-  if (row.length === N_TRI) return row[i];
-  const u = triHandleU(i, N_TRI);
-  const lim = triLimit(t, k, u);
-  return lim > 0 ? Math.max(-1, Math.min(1, triOffset(t, k, row, u) / lim)) : 0;
+  if (isPoly(row) || row.length !== N_TRI) return 0;
+  return row[i];
 }
 // The handles that move together with handle i: the same handle on every side and, because the curve is
 // antisymmetric about the side midpoint, the mirrored handle on every side (one tile only).
@@ -997,7 +1017,9 @@ function positionHandles() {
     const size = edCanvas(tile).clientWidth || 300;
     const unit = size / 2;
     const rv = 5.5 / unit;
-    const pos = handleEls[tile].map((h) => (tri() ? triPos(tile, h.k, h.i) : handlePosition(t, state.edges2, tile, editorSide(state.p, tile, h.j), editorHandle(tile, h.idx))));
+    const rowOfHandle = (h) => (tri() ? state.triRows[h.k] : state.edges2[h.k]);
+    const hidden = (h) => { const r = rowOfHandle(h); return isPoly(r) || (tri() && r.length !== N_TRI); }; // drawn or fine sides have no coarse handles
+    const pos = handleEls[tile].map((h) => (hidden(h) ? [0, 0] : tri() ? triPos(tile, h.k, h.i) : handlePosition(t, state.edges2, tile, editorSide(state.p, tile, h.j), editorHandle(tile, h.idx))));
     // touch target: as large as fits (at most 22 px) without reaching into the next handle,
     // so the circles never overlap and a touch always lands on the nearest handle
     const rhOf = (n) => {
@@ -1008,6 +1030,7 @@ function positionHandles() {
     let n = 0;
     for (const h of handleEls[tile]) {
       const rh = rhOf(n++);
+      h.g.style.display = hidden(h) ? 'none' : '';
       const k = h.k;
       const i = h.i;
       const P = pos[n - 1];
@@ -1038,7 +1061,7 @@ function setEdgeValue(k, i, v) {
   const c = Math.max(-1, Math.min(1, v));
   if (edgeVal(k, i) === c) return false;
   if (tri()) {
-    if (state.triRows[k].length !== N_TRI) state.triRows[k] = triResample(t, k, state.triRows[k]); // a preset's fine curve becomes the 5 handle values
+    if (state.triRows[k].length !== N_TRI) return false; // a fine curve is edited by drawing or fine-tuning (shapeui.js), never squeezed into 5 handles
     state.triRows[k][i] = c;
   } else if (state.two) state.edges2[k][i] = c;
   else setOneEdge(state.edges2, i, c); // the same curve on every side, antisymmetric about the midpoint
@@ -1046,6 +1069,26 @@ function setEdgeValue(k, i, v) {
   edgesChanged(true);
   return true;
 }
+
+// Set side k to a drawn polyline (see geometry/sidecurve.js). One tile: the same antisymmetric curve on every side.
+function setSide(k, poly, fast = true) {
+  const row = isPoly(poly) ? poly.map((a) => [a[0], a[1]]) : poly.slice();
+  if (tri()) state.triRows[k] = row;
+  else if (state.two) state.edges2[k] = row;
+  else state.edges2 = state.edges2.map(() => row.map((a) => a.slice()));
+  if (state.preset) { state.preset = null; syncTilingUi(); }
+  edgesChanged(fast);
+}
+
+// Make side k straight again (one tile: every side, they are all the same).
+function straightenSide(k) {
+  if (tri()) state.triRows[k] = new Array(N_TRI).fill(0);
+  else if (state.two) state.edges2[k] = new Array(N_HANDLES).fill(0);
+  else state.edges2 = oneStraight(state.p);
+  if (state.preset) { state.preset = null; syncTilingUi(); }
+  edgesChanged(false);
+}
+const sideStraight = (k) => { const r = tri() ? state.triRows[k] : state.edges2[k]; return !isPoly(r) && r.every((v) => v === 0); };
 
 function onHandleKey(e, tile, j, idx) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1635,7 +1678,7 @@ function main() {
     applyTiling();
   }
   resizeDisk();
-  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setStep, canShape, shapedOne, loadPreset, PRESETS, reachTile };
+  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setSide, setStep, canShape, shapedOne, loadPreset, PRESETS, reachTile };
 }
 
 main();

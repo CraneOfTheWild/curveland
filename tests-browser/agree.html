@@ -9,7 +9,16 @@ import { Iso, dragIso, hnorm } from '../src/geometry/hyperbolic.js';
 import { makeTiling, foldToDomain, isModeValid, reduceView, MODES } from '../src/geometry/tiling.js';
 import { HyperRenderer } from '../src/render.js';
 import { ownerTri, triUniforms } from '../src/geometry/tripair.js';
-import { oneStraight, setOneEdge, ownerOne, makeTwoTiling, ownerOf, paintMask, edgeOffset, fermi, sectorOf, reflect } from '../src/geometry/twotile.js';
+import { oneStraight, setOneEdge, ownerOne, makeTwoTiling, ownerOf, paintMask, edgeOffset, fermi, sectorOf, reflect, limitOut, limitIn } from '../src/geometry/twotile.js';
+import { isPoly, polyUD, signedDistance, halfToFull } from '../src/geometry/sidecurve.js';
+
+// how far (in d) a point is from the curve of a side: polylines by their signed distance
+const MUSHROOM = [[0.4, 0.1], [0.4, 0.5], [0.2, 0.7], [0.6, 0.9], [0.8, 0.6], [0.6, 0.4], [0.6, 0.1]];
+function nearCurve(t, row, f) {
+  if (!isPoly(row)) return Math.abs(f.d - edgeOffset(t, row, f.u));
+  const u = Math.min(1, Math.max(0, f.u));
+  return Math.abs(signedDistance(polyUD(row, (x, out) => (out ? limitOut(t, x) : limitIn(t, x))), 1, u, f.d));
+}
 
 let seed = 99;
 const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -65,9 +74,10 @@ window.runAgree = function () {
   }
   // two alternating tiles: the same gradient in both tile textures; each pixel must show the
   // frame position of the tile that ownerOf names (points right on a shared edge are skipped)
-  for (const [p, q] of [[6, 4], [4, 6], [5, 4]]) {
+  for (const [p, q, drawn] of [[6, 4, 0], [4, 6, 0], [5, 4, 0], [6, 4, 1], [4, 6, 1]]) {
     const t = makeTwoTiling(p, q);
     const edges = Array.from({ length: p }, (_, k) => [0.5 * Math.sin(k + 1), -0.5, 0.6 * Math.cos(k)]);
+    if (drawn) { edges[0] = MUSHROOM.map((a) => a.slice()); edges[1] = [[0.3, -0.6], [0.7, 0.5]]; }
     const mc = document.createElement('canvas');
     mc.width = mc.height = N;
     paintMask(mc.getContext('2d'), N, t, edges);
@@ -94,7 +104,7 @@ window.runAgree = function () {
       if (!f.ok) continue;
       const kk = sectorOf(t, f.z);
       const fy = fermi(t, kk, f.g.flip ? reflect(t, kk, f.z) : f.z);
-      if (Math.abs(fy.d - edgeOffset(t, edges[kk], fy.u)) < 0.12) continue;
+      if (nearCurve(t, edges[kk], fy) < 0.12) continue;
       const o = ownerOf(t, edges, x);
       const u = (o.w[0] / t.s) / 2 + 0.5, v = 0.5 - (o.w[1] / t.s) / 2;
       const ix = ((W - 1 - py) * W + px) * 4;
@@ -103,15 +113,16 @@ window.runAgree = function () {
       if (e > 0.02) bad++;
       maxErr = Math.max(maxErr, e);
     }
-    out.push({ p, q, mode: 'two', n, bad, maxErr: +maxErr.toFixed(4) });
+    out.push({ p, q, mode: drawn ? 'two-drawn' : 'two', n, bad, maxErr: +maxErr.toFixed(4) });
   }
   // one tile, rotate mode, shaped sides: each pixel must show the position of the sample point
   // ownerOne names (points right on the curve or on the axis O V are skipped)
-  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3]]) {
+  for (const [p, q, drawn] of [[3, 7, 0], [5, 4, 0], [6, 4, 0], [7, 3, 0], [5, 4, 1], [6, 4, 1]]) {
     const t = makeTiling(p, q);
-    const edges = oneStraight(p);
+    let edges = oneStraight(p);
     setOneEdge(edges, 0, 0.8);
     setOneEdge(edges, 1, -0.5);
+    if (drawn) { const full = halfToFull([[0.15, 0.5], [0.3, 0.9], [0.45, 0.6], [0.38, 0.3]]); edges = edges.map(() => full.map((a) => a.slice())); }
     const mc = document.createElement('canvas');
     mc.width = mc.height = N;
     paintMask(mc.getContext('2d'), N, t, edges);
@@ -134,7 +145,7 @@ window.runAgree = function () {
       const o = ownerOne(t, edges, inv.apply(zs));
       if (!o.ok || Math.abs(o.z[1]) < 0.012) continue; // right on the axis O V the fold flips (float32 noise)
       const fy = fermi(t, o.k, o.z);
-      if (Math.abs(fy.d - edgeOffset(t, edges[o.k], fy.u)) < 0.1) continue;
+      if (nearCurve(t, edges[o.k], fy) < 0.1) continue;
       const u = (o.y[0] / t.s) / 2 + 0.5, v = 0.5 - (o.y[1] / t.s) / 2;
       const ix = ((W - 1 - py) * W + px) * 4;
       const e = Math.max(Math.abs(buf[ix] / 255 - u), Math.abs(buf[ix + 1] / 255 - v));
@@ -142,7 +153,7 @@ window.runAgree = function () {
       if (e > 0.02) bad++;
       maxErr = Math.max(maxErr, e);
     }
-    out.push({ p, q, mode: 'shaped', n, bad, maxErr: +maxErr.toFixed(4) });
+    out.push({ p, q, mode: drawn ? 'shaped-drawn' : 'shaped', n, bad, maxErr: +maxErr.toFixed(4) });
   }
   // triangle form of two tiles: the colour says which tile (blue channel 128 = tile 1, 255 = tile 2)
   // and where in it ownerTri samples (the shader reads a 129-sample offset table)
@@ -154,9 +165,14 @@ window.runAgree = function () {
   g2.globalCompositeOperation = 'lighten';
   g2.fillRect(0, 0, N, N);
   g2.globalCompositeOperation = 'source-over';
-  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3]]) {
+  const HOOK = [[0.4, 0.1], [0.4, 0.5], [0.2, 0.7], [0.6, 0.9], [0.8, 0.6], [0.6, 0.4], [0.6, 0.1]];
+  const rowSets = [
+    [[0.9, -0.4, 0.5, -0.8, 0.3], [-0.6, 0.7, 0.2, 0.9, -0.5], [0.4, -0.9, 0.6, 0.1, -0.7]],
+    [HOOK, [[0.3, -0.5], [0.6, 0.4], [0.7, 0.2]], [0.4, -0.9, 0.6, 0.1, -0.7]], // drawn sides next to a handle side
+  ];
+  for (const [p, q, ri] of [[3, 7, 0], [5, 4, 0], [6, 4, 0], [7, 3, 0], [3, 7, 1], [5, 4, 1], [7, 3, 1]]) {
     const t = makeTiling(p, q);
-    const rows = [[0.9, -0.4, 0.5, -0.8, 0.3], [-0.6, 0.7, 0.2, 0.9, -0.5], [0.4, -0.9, 0.6, 0.1, -0.7]];
+    const rows = rowSets[ri];
     let view = Iso.identity();
     for (let i = 0; i < 4; i++) view = dragIso([(rnd() - .5) * 1.2, (rnd() - .5) * 1.2], [(rnd() - .5) * 1.2, (rnd() - .5) * 1.2]).compose(view);
     view = reduceView(t, 'rotate', view).view;
@@ -185,7 +201,7 @@ window.runAgree = function () {
       if (e > 0.02 || !tileOk) bad++;
       maxErr = Math.max(maxErr, e);
     }
-    out.push({ p, q, mode: 'tri', n, bad, maxErr: +maxErr.toFixed(4) });
+    out.push({ p, q, mode: ri ? 'tri-drawn' : 'tri', n, bad, maxErr: +maxErr.toFixed(4) });
   }
   return out;
 };

@@ -20,6 +20,7 @@
 
 import { makeTiling, foldToDomain } from './tiling.js';
 import { translation, rotation, hdist } from './hyperbolic.js';
+import { isPoly, cloneRow, polyUD, densify, pointInside } from './sidecurve.js';
 
 export const N_HANDLES = 3; // handles per shared edge of two tiles
 // One tile (rotate mode): every side carries the same curve, antisymmetric around the side midpoint.
@@ -41,8 +42,9 @@ export function makeTwoTiling(p, q) {
 
 export const straightEdges = (p, n = N_HANDLES) => Array.from({ length: p }, () => new Array(n).fill(0));
 export const oneStraight = (p) => straightEdges(p, N_ONE);
-export const cloneEdges = (e) => e.map((r) => r.slice());
-export const edgesStraight = (e) => e.every((r) => r.every((v) => v === 0));
+export const cloneEdges = (e) => e.map(cloneRow);
+// A row is either handle values (numbers) or a drawn polyline (see sidecurve.js).
+export const edgesStraight = (e) => e.every((r) => (isPoly(r) ? false : r.every((v) => v === 0)));
 
 /** Reflection in side k as a circle inversion (exact same arithmetic as the shader). */
 export function reflect(t, k, z) {
@@ -156,8 +158,17 @@ export function edgeOffset(t, v, u) {
   return Math.max(-limitIn(t, u), Math.min(limitOut(t, u), val));
 }
 
+/** Room outward / inward at u, as the callback of sidecurve.js. */
+const room = (t) => (u, out) => (out ? limitOut(t, u) : limitIn(t, u));
+
+/** Disk points of a drawn side (densified in the Fermi frame so the straight pieces follow the geodesic frame). */
+export function polyCurve(t, k, row) {
+  return densify(polyUD(row, room(t))).map(([u, d]) => point(t, k, u, d));
+}
+
 /** The curve c_k as a list of disk points from V_k to V_{k+1}. */
 export function edgeCurve(t, edges, k, m = 40) {
+  if (isPoly(edges[k])) return polyCurve(t, k, edges[k]);
   const pts = [];
   for (let j = 0; j <= m; j++) {
     const u = j / m;
@@ -216,6 +227,7 @@ export function sectorOf(t, z) {
 /** Is y (a point of the even frame near side k) inside tile 1? */
 export function insideTile1(t, edges, k, y) {
   const f = fermi(t, k, y);
+  if (isPoly(edges[k])) return pointInside(polyUD(edges[k], room(t)), Math.min(1, Math.max(0, f.u)), f.d);
   return f.d < edgeOffset(t, edges[k], f.u);
 }
 

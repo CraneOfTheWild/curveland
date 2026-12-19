@@ -21,6 +21,7 @@
 
 import { foldToDomain } from './tiling.js';
 import { translation, rotation, rotationAbout, hdist } from './hyperbolic.js';
+import { isPoly, cloneRow, polyUD, densify, pointInside, signedDistance, sdfTable, rowToPoly } from './sidecurve.js';
 
 export const N_TRI = 5; // handles per side
 const GRID = 64;
@@ -123,8 +124,12 @@ export function triLimit(t, k, u) {
 export const triHandleU = (i, n = N_TRI) => (i + 1) / (n + 1);
 
 export const straightTri = (n = N_TRI) => [0, 1, 2].map(() => new Array(n).fill(0));
-export const cloneTri = (e) => e.map((r) => r.slice());
-export const triStraight = (e) => e.every((r) => r.every((v) => v === 0));
+export const cloneTri = (e) => e.map(cloneRow);
+// A row is either handle values (numbers) or a drawn polyline (see sidecurve.js).
+export const triStraight = (e) => e.every((r) => (isPoly(r) ? false : r.every((v) => v === 0)));
+
+/** Absolute (u, d) points of a polyline side (v may reach +-VMAX for a converted preset curve). */
+export const triPoly = (t, k, row) => polyUD(row, (u) => triLimit(t, k, u), VMAX);
 
 /** Offset d of the curve of side k at u from its normalised handle values v in [-1, 1]. */
 export function triOffset(t, k, v, u) {
@@ -148,6 +153,7 @@ export function triOffset(t, k, v, u) {
 
 /** Curve of side k as disk points (T1 frame, tile 1). sign -1 gives tile 2 in its sigma frame. */
 export function triCurve(t, rows, k, m = 40, sign = 1) {
+  if (isPoly(rows[k])) return densify(triPoly(t, k, rows[k])).map(([u, d]) => triPoint(t, k, u, sign * d));
   const pts = [];
   for (let j = 0; j <= m; j++) {
     const u = j / m;
@@ -181,6 +187,18 @@ export function triHandleValueAt(t, tile, k, i, w, n = N_TRI) {
   return lim > 0 ? Math.max(-1, Math.min(1, d / lim)) : 0;
 }
 
+/** Signed excess of the point (u, d) over the curve of side k: positive = the other tile's side of it. */
+export function sideE(t, rows, k, upper, u, d) {
+  if (isPoly(rows[k])) {
+    const pts = triPoly(t, k, rows[k]);
+    const L = triInfo(t).sides[k].L;
+    const uu = Math.min(1, Math.max(0, u));
+    return upper ? signedDistance(pts, L, uu, d) : -signedDistance(pts, L, uu, -d);
+  }
+  const off = triOffset(t, k, rows[k], u);
+  return upper ? d - off : d + off;
+}
+
 /**
  * Which tile owns the plane point x, and where its art is sampled.
  * Returns {tile, w, side}: tile 0 samples tile 1 art at w (T1 frame), tile 1 samples tile 2 art at w
@@ -196,9 +214,8 @@ export function ownerTri(t, rows, x) {
   for (let k = 0; k < 3; k++) {
     const { u, d } = triFermi(t, k, zs);
     if (u < 0 || u > 1) continue;
-    const off = triOffset(t, k, rows[k], u);
     // upper: beyond when d > off (tile 1 lost the sliver); lower: beyond when d > -off
-    const e = upper ? d - off : d + off;
+    const e = sideE(t, rows, k, upper, u, d);
     if (e > 0 && e > best) { best = e; beyond = k; }
   }
   if (upper) {
@@ -220,12 +237,20 @@ export function inTriShape(t, rows, tile, y, tol = 1e-9) {
       if (d > tol) return false;
       continue;
     }
-    if (d > sign * triOffset(t, k, rows[k], Math.min(Math.max(u, 0), 1)) + tol) return false;
+    const uc = Math.min(Math.max(u, 0), 1);
+    if (isPoly(rows[k])) {
+      const pts = triPoly(t, k, rows[k]);
+      if (sign > 0 ? !pointInside(pts, uc, d) : pointInside(pts, uc, -d)) return false;
+      continue;
+    }
+    if (d > sign * triOffset(t, k, rows[k], uc) + tol) return false;
   }
   return true;
 }
 
 export const TRI_TAB = 128; // samples per side in the offset table handed to the shader
+export const SDF_W = 512; // polyline sides: signed distance texture, SDF_W columns (u) by SDF_H rows (d) per side
+export const SDF_H = 256;
 
 /** Uniform values for the triangle form shader (offset tables, side frames, pair maps). */
 export function triUniforms(t, rows) {
@@ -234,15 +259,27 @@ export function triUniforms(t, rows) {
   const B = new Float32Array(6);
   const L = new Float32Array(3);
   const off = new Float32Array(3 * (TRI_TAB + 1));
+  const poly = new Float32Array(3);
+  const dmax = new Float32Array(3);
+  const sdf = new Float32Array(3 * SDF_W * SDF_H);
   for (let k = 0; k < 3; k++) {
     const sd = o.sides[k];
     A.set(sd.tauInv.a, 2 * k);
     B.set(sd.tauInv.b, 2 * k);
     L[k] = sd.L;
-    for (let i = 0; i <= TRI_TAB; i++) off[k * (TRI_TAB + 1) + i] = triOffset(t, k, rows[k], i / TRI_TAB);
+    if (isPoly(rows[k])) {
+      let lm = 0;
+      for (let i = 0; i <= GRID; i++) lm = Math.max(lm, triLimit(t, k, i / GRID));
+      poly[k] = 1;
+      dmax[k] = lm * VMAX * 1.05 + 0.02;
+      sdf.set(sdfTable(densify(triPoly(t, k, rows[k]), 0.01, 0.02), sd.L, dmax[k], SDF_W, SDF_H), k * SDF_W * SDF_H);
+    } else {
+      for (let i = 0; i <= TRI_TAB; i++) off[k * (TRI_TAB + 1) + i] = triOffset(t, k, rows[k], i / TRI_TAB);
+      dmax[k] = 1;
+    }
   }
   const gi = o.g.inverse();
-  return { uTriA: A, uTriB: B, uTriL: L, uTriOff: off, uGa: o.g.a, uGb: o.g.b, uGia: gi.a, uGib: gi.b };
+  return { uTriA: A, uTriB: B, uTriL: L, uTriOff: off, uTriPoly: poly, uTriDmax: dmax, triSdf: rows.some(isPoly) ? sdf : null, uGa: o.g.a, uGb: o.g.b, uGia: gi.a, uGib: gi.b };
 }
 
 /** A row with more than N_TRI values (a preset's fine curve) as N_TRI handle values on the same curve. */
@@ -253,4 +290,11 @@ export function triResample(t, k, row) {
     const lim = triLimit(t, k, u);
     return lim > 0 ? Math.max(-1, Math.min(1, triOffset(t, k, row, u) / lim)) : 0;
   });
+}
+
+/** A numeric row (any length) as a polyline on the same curve, so editing it keeps its detail. */
+export function triToPoly(t, k, row, count = 96) {
+  const lim = (u) => triLimit(t, k, u);
+  const off = (u) => (lim(u) > 0 ? triOffset(t, k, row, u) / lim(u) : 0);
+  return rowToPoly(off, count);
 }

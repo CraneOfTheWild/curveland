@@ -33,6 +33,9 @@ uniform vec2 uTriA[3];     // triangle form: Moebius map (a, b) of each side fra
 uniform vec2 uTriB[3];
 uniform float uTriL[3];    // side lengths
 uniform float uTriOff[387]; // curve offsets d(u) of the three sides, 129 samples each
+uniform float uTriPoly[3];  // 1 where the side is a drawn polyline (read from uTriSdf instead of uTriOff)
+uniform float uTriDmax[3];  // d range of the signed distance band of a polyline side
+uniform sampler2D uTriSdf;
 uniform vec2 uGa;          // rotation g about V (pairs side 1) and its inverse, as (a, b) of a Moebius map
 uniform vec2 uGb;
 uniform vec2 uGia;
@@ -111,6 +114,23 @@ float triOff(int k, float u) {
   return mix(uTriOff[k * 129 + i], uTriOff[k * 129 + i + 1], f);
 }
 
+// Polyline sides: signed distance texture, three bands (one per side) of 512 x 256 texels.
+// S > 0 outside tile 1; beyond the d range of the band the sign is that of d.
+float triSdf(int k, float u, float d) {
+  float dm = uTriDmax[k];
+  float yy = clamp((0.5 + 0.5 * d / dm) * 256.0, 0.5, 255.5);
+  float xx = clamp(u * 512.0, 0.5, 511.5);
+  float S = texture(uTriSdf, vec2(xx / 512.0, (float(k) * 256.0 + yy) / 768.0)).r;
+  return S + (d - clamp(d, -dm, dm));
+}
+
+float triE(int k, bool upper, float u, float d) {
+  if (uTriPoly[k] > 0.5) return upper ? triSdf(k, u, d) : -triSdf(k, u, -d);
+  float off = triOff(k, u);
+  return upper ? d - off : d + off;
+}
+
+
 // Two triangular tiles: fold with the rotation group (z in T1 or sigma(T1), lower = tile 2 kind),
 // find the side whose curve cuts the point off, and read the art of the other tile through the
 // pair map of that side (identity, g about V, rotation about O). Same rule as ownerTri in tripair.js.
@@ -127,8 +147,7 @@ vec4 shadeTri(vec2 w, float r2, float px, float edgeA) {
   for (int k = 0; k < 3; k++) {
     float u, d;
     if (triFermi(k, zs, u, d)) {
-      float off = triOff(k, u);
-      float e = upper ? d - off : d + off;
+      float e = triE(k, upper, u, d);
       if (e > best) { best = e; beyond = k; }
       dist = min(dist, abs(e));
     }
@@ -225,10 +244,14 @@ vec4 shade(vec2 zs, float px) {
   }
   float den = max(1.0 - r2, 1e-6);
   float e = d * den / (max(1.0 - dot(z, z), 1e-6) * px); // distance in pixels
-  float wd = mix(0.35, 1.0, smoothstep(0.0, 0.35, den)) * (1.0 - smoothstep(0.985, 0.999, sqrt(r2)));
+  // size of the tile here in pixels (the folded frame spans about +-uS): the lines thin out and fade
+  // where tiles are only a few pixels wide, so near the rim they do not merge into a white band
+  float tilePx = uS / max((1.0 - dot(z, z)) / den * px, 1e-9);
+  float sizeFade = smoothstep(14.0, 50.0, tilePx);
+  float wd = mix(0.35, 1.0, smoothstep(0.0, 0.35, den)) * (1.0 - smoothstep(0.985, 0.999, sqrt(r2))) * mix(0.4, 1.0, smoothstep(30.0, 130.0, tilePx));
   float core = 1.0 - smoothstep(0.9 * wd, 0.9 * wd + 0.9, e);
   float cas = 1.0 - smoothstep(1.4 * wd, 1.4 * wd + 1.1, e);
-  float a = uEdges > 0.5 ? 0.6 : 1.0; // while shaping, the plain figure is fainter than the bent outline
+  float a = (uEdges > 0.5 ? 0.6 : 1.0) * sizeFade; // while shaping, the plain figure is fainter than the bent outline
   vec3 col = c.a > 0.0 ? c.rgb / c.a : c.rgb;
   col = mix(col, vec3(0.07, 0.08, 0.13), cas * 0.75 * a);
   col = mix(col, vec3(1.0), core * 0.95 * a);
@@ -319,7 +342,7 @@ void main() { outColor = textureLod(uStrokes, gl_FragCoord.xy / uN, 0.0); }`;
 
 const INT_UNIFORMS = new Set(['uMode', 'uP', 'uShaped', 'uVflip', 'uSS']);
 const VEC2_ARRAYS = new Set(['uTriA', 'uTriB']);
-const FLOAT_ARRAYS = new Set(['uTriL', 'uTriOff']);
+const FLOAT_ARRAYS = new Set(['uTriL', 'uTriOff', 'uTriPoly', 'uTriDmax']);
 
 export function webgl2Available() {
   try {
@@ -396,6 +419,14 @@ export class HyperRenderer {
     });
     this.maskTex = this._simpleTex(true);
     this.dirtyMask = true;
+    this.sdfTex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, this.sdfTex);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array(1));
+    this.dirtySdf = false;
   }
 
   get twoTiles() { return this.state.mode === 'two'; }
@@ -493,6 +524,7 @@ export class HyperRenderer {
   /** Triangle form: uniform values from triUniforms() (offset tables and pair maps). */
   setTri(u) {
     this.state.tri = u;
+    this.dirtySdf = !!u.triSdf;
   }
 
   setEdges(on) {
@@ -505,6 +537,12 @@ export class HyperRenderer {
     this._composeSlot(0);
     if (this.twoTiles) this._composeSlot(1);
     const gl = this.gl;
+    if (this.dirtySdf && this.state.tri && this.state.tri.triSdf) {
+      gl.bindTexture(gl.TEXTURE_2D, this.sdfTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 512, 768, 0, gl.RED, gl.FLOAT, this.state.tri.triSdf);
+      this.dirtySdf = false;
+    }
     if (this.dirtyMask && this.state.maskCanvas) {
       gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -628,6 +666,9 @@ export class HyperRenderer {
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
     gl.uniform1i(pr.uniforms.uMask, 2);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, this.sdfTex);
+    gl.uniform1i(pr.uniforms.uTriSdf, 3);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);

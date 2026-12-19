@@ -27,7 +27,7 @@ for (const [w, h] of sizes) {
     await page.waitForTimeout(800);
     // each step: [selector of the control to press]
     const presses = [
-      'input[name=layout][value=two]', 'input[name=form][value=poly]', 'input[name=step][value=shape]',
+      'input[name=layout][value=two]', 'input[name=form][value=poly]', 'input[name=step][value=shape]', 'input#fineInput', 'input#fineInput',
       'input[name=step][value=draw]', 'input[name=form][value=tri]', 'input[name=layout][value=one]',
       'input[name=layout][value=two]', 'input[name=layout][value=one]',
     ];
@@ -48,7 +48,8 @@ for (const [w, h] of sizes) {
       let worst = Math.abs(sy1 - sy0);
       for (const n of names) if (before[n] && after[n]) for (let i = 0; i < (n === '#panel' ? 3 : 4); i++) worst = Math.max(worst, Math.abs(before[n][i] - after[n][i]));
       const landed = await el.isChecked();
-      const bad = worst > 1 || !landed;
+      const isCheckbox = sel === 'input#fineInput'; // a checkbox toggles, radios must end up checked
+      const bad = worst > 1 || (!landed && !isCheckbox);
       if (bad) fail = true;
       console.log(`${w}x${h} ${lang} ${sel.replace('input[name=', '').replace(']', '')} maxDiff=${worst.toFixed(1)} checked=${landed} focus=${focus} ${bad ? 'FAIL ' + JSON.stringify({ before, after }) : 'ok'}`);
     }
