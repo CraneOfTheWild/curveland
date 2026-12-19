@@ -469,7 +469,16 @@ function triWindow() {
   return { h, cx, cy };
 }
 
-const baseWindow = () => (tri() && !freeOn() ? triWindow() : { h: 1, cx: 0, cy: 0 });
+// Free triangle sides can wander off: show the straight triangle with a generous margin, kept fixed while drawing.
+function freeTriWindow() {
+  const pts = [[0, 0], t.V, t.M, [t.M[0], -t.M[1]]];
+  const xs = pts.map((q) => q[0]);
+  const ys = pts.map((q) => q[1]);
+  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+  const h = Math.min(1, Math.max(x1 - x0, y1 - y0) / (2 * t.s) * 1.9 + 0.04);
+  return { h, cx: Math.max(-1 + h, Math.min(1 - h, (x0 + x1) / (2 * t.s))), cy: Math.max(-1 + h, Math.min(1 - h, (y0 + y1) / (2 * t.s))) };
+}
+const baseWindow = () => (tri() ? (freeOn() ? freeTriWindow() : triWindow()) : { h: 1, cx: 0, cy: 0 });
 const editorWindow = (i = 0) => (shapeUi && state.step === 'shape' && canShape() ? shapeUi.windowFor(i, baseWindow()) : baseWindow());
 
 function zoomEditors() {
@@ -1780,7 +1789,7 @@ function main() {
     applyTiling();
   }
   resizeDisk();
-  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setSide, setStep, canShape, shapedOne, freeOn, freeSet, freeGeomNow, loadPreset, PRESETS, reachTile };
+  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setSide, setStep, canShape, shapedOne, freeOn, freeSet, freeGeomNow, applyTiling, loadPreset, PRESETS, reachTile };
 }
 
 main();

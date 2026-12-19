@@ -142,7 +142,7 @@ export function initShapeUi(api) {
   /** The row to store for edited points (a straight numeric row when nothing is left). */
   const rowFrom = (P) => (P.length === 0 ? straightNumeric() : one() ? halfToFull(P) : P.map((p) => p.slice()));
   const shownRow = (k) => {
-    if (free()) return api.rowOf(k).free.map((q) => [q[0], q[1]]);
+    if (free()) return one() && !api.rowOf(k).free.length ? [centreOf(k)] : api.rowOf(k).free.map((q) => [q[0], q[1]]); // the centre of a one-tile side is always a vertex
     const P = editPts(k);
     return one() ? halfToFull(P) : P; // one tile: the centre of the side is always a vertex
   };
