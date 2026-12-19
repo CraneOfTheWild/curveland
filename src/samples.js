@@ -3,6 +3,7 @@
 
 import { translation, rotation, rotationAbout, hdist } from './geometry/hyperbolic.js';
 import { triFermi, triLimit, triCurve } from './geometry/tripair.js';
+import { ANGELDEVIL_ROWS } from './art/angeldevil.js';
 
 const polar = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
 
@@ -319,6 +320,9 @@ export const PRESETS = [
   { id: 'ripples', p: 6, q: 4, mode: 'tile', maker: 'ripples' },
   { id: 'stardust', p: 3, q: 7, mode: 'rotate', maker: 'stardust' },
   { id: 'fishbird', p: FISHBIRD.p, q: FISHBIRD.q, two: true, form: 'tri', maker: 'fishBirdTri' },
+  // Free sides and a picture per tile (src/art/): `rows` are the sides, `files` the pictures, `home` turns the
+  // opening view by that many degrees so that the angel in the middle stands upright.
+  { id: 'angeldevil', p: 5, q: 4, two: true, form: 'poly', free: true, rows: ANGELDEVIL_ROWS, files: ['angel.svg', 'devil.svg'], bg: ['#faf9f3', '#121114'], home: 54 },
   { id: 'triangle', p: 3, q: 7, mode: 'rotate', maker: 'triangle' },
 ];
 

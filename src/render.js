@@ -479,22 +479,7 @@ export class HyperRenderer {
       stroke: this._program(STROKE_FRAG),
     };
     this.vao = gl.createVertexArray();
-    const N = this.N;
-    const levels = Math.floor(Math.log2(N)) + 1;
-    this.slots = [0, 1].map(() => {
-      const tex = gl.createTexture();
-      gl.bindTexture(gl.TEXTURE_2D, tex);
-      gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, N, N);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-      const fbo = gl.createFramebuffer();
-      gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { tex, fbo, strokeTex: this._simpleTex(false), imgTex: this._simpleTex(true), dirtyTile: true, dirtyStrokes: true, dirtyImage: true };
-    });
+    this.slots = [0, 1].map(() => this._slot());
     this.maskTex = this._simpleTex(true);
     this.dirtyMask = true;
     this.sdfTex = gl.createTexture();
@@ -508,6 +493,39 @@ export class HyperRenderer {
     this.freeSdfTex = this._dataTex();
     this.freeCandTex = this._dataTex();
     this.dirtyFree = true;
+  }
+
+  // One slot: the composed tile texture (N x N, mipmapped) with its framebuffer, and the textures it is built from.
+  _slot() {
+    const gl = this.gl;
+    const N = this.N;
+    const levels = Math.floor(Math.log2(N)) + 1;
+    const tex = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, tex);
+    gl.texStorage2D(gl.TEXTURE_2D, levels, gl.RGBA8, N, N);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const fbo = gl.createFramebuffer();
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+    gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    return { tex, fbo, strokeTex: this._simpleTex(false), imgTex: this._simpleTex(true), dirtyTile: true, dirtyStrokes: true, dirtyImage: true };
+  }
+
+  /** Change the size of the composed tile textures (the caller then hands over stroke canvases of the same size). */
+  setTileSize(N) {
+    if (N === this.N) return;
+    const gl = this.gl;
+    for (const sl of this.slots) {
+      gl.deleteTexture(sl.tex);
+      gl.deleteFramebuffer(sl.fbo);
+      gl.deleteTexture(sl.strokeTex);
+      gl.deleteTexture(sl.imgTex);
+    }
+    this.N = N;
+    this.slots = [0, 1].map(() => this._slot());
   }
 
   get twoTiles() { return this.state.mode === 'two'; }

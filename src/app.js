@@ -15,13 +15,16 @@ import { FREE_S, makeFreeTiling, cloneFree, freeGeom, freeOutline, freeShaderDat
 import { N_TRI, straightTri, cloneTri, triStraight, triOffset, triLimit, triPoint, triCurve, triHandleU, triHandleValueAt, triUniforms } from './geometry/tripair.js';
 
 const $ = (id) => document.getElementById(id);
-const N_TILE = 1024;
+const N_TILE = 1024; // side of the tile textures
+const N_TILE_FREE = 2048; // ... while free sides are in use: the tile then fills only part of the wider texture domain
+let texN = N_TILE;
 const DISK_FRAC = 0.965;
 const SWATCHES = ['#ff7a59', '#f6c453', '#2fb8a8', '#3b82f6', '#9b5de5', '#f15bb5', '#ffffff', '#1d2036'];
 
 const TILE_BG = ['#ffd9a8', '#bfe3f2'];
 const blankArt = (bg) => ({ strokes: [], image: null, bg });
 const IDENT = [Iso.identity()];
+const homeView = () => (state.home ? rotation(state.home) : Iso.identity());
 
 // The art of the one-tile pattern (state.one) and of the two tiles (state.tiles) are kept apart,
 // so switching between the layouts never loses work.
@@ -41,6 +44,7 @@ const state = {
   imgTile: 0,
   tool: 'pen', color: '#ff7a59', width: 14,
   view: Iso.identity(),
+  home: 0, // turn (radians) of the view the "home" button and a new tiling start from; set by a preset
   tri: [], placing: false,
   edges: false,
   preset: 'sunflower',
@@ -277,6 +281,7 @@ let rafId = 0;
 let hqTimer = 0;
 const dirtyEd = [true, true]; // the editor picture of tile i must be read back from the renderer
 let fastNext = false;
+let holdFrames = false; // an example with pictures is loading: draw nothing rather than a half-loaded state
 let hqForced = false; // a full-quality frame was asked for: a fast request in the same frame must not downgrade it
 
 const markEditors = () => { dirtyEd[0] = true; dirtyEd[1] = true; };
@@ -297,10 +302,10 @@ function requestFrame(fast = false) {
   if (!rafId) rafId = requestAnimationFrame(frame);
 }
 
-const editorBuf = new Uint8ClampedArray(N_TILE * N_TILE * 4);
+let editorBuf = new Uint8ClampedArray(texN * texN * 4);
 function frame() {
   rafId = 0;
-  if (!glOk) return;
+  if (!glOk || holdFrames) return;
   const ss = fastNext && !hqForced ? 1 : 2;
   fastNext = false;
   hqForced = false;
@@ -310,7 +315,7 @@ function frame() {
       if (!dirtyEd[i]) continue;
       dirtyEd[i] = false;
       renderer.readTile(editorBuf, i);
-      edCanvas(i).getContext('2d').putImageData(new ImageData(editorBuf, N_TILE, N_TILE), 0, 0);
+      edCanvas(i).getContext('2d').putImageData(new ImageData(editorBuf, texN, texN), 0, 0);
     }
   } catch (e) {
     console.error(e);
@@ -328,8 +333,8 @@ function tileChanged(i = 0, fast = true) {
 // Strokes of a one-tile pattern are painted under the group; in two-tile mode every stroke is
 // painted once, directly, in its own tile.
 function paintStroke(i, st, from, to) {
-  if (state.two) paintSegments(strokeCtxs[i], N_TILE, t, IDENT, st, from, to, false);
-  else paintSegments(strokeCtxs[0], N_TILE, t, elements, st, from, to);
+  if (state.two) paintSegments(strokeCtxs[i], texN, t, IDENT, st, from, to, false);
+  else paintSegments(strokeCtxs[0], texN, t, elements, st, from, to);
 }
 
 function repaintStrokes(only) {
@@ -337,10 +342,10 @@ function repaintStrokes(only) {
     if (only !== undefined && only !== i) continue;
     if (state.two) {
       const ctx = strokeCtxs[i];
-      ctx.clearRect(0, 0, N_TILE, N_TILE);
-      for (const st of art(i).strokes) paintSegments(ctx, N_TILE, t, IDENT, st, 0, st.pts.length - 1, false);
+      ctx.clearRect(0, 0, texN, texN);
+      for (const st of art(i).strokes) paintSegments(ctx, texN, t, IDENT, st, 0, st.pts.length - 1, false);
     } else {
-      paintAll(strokeCtxs[0], N_TILE, t, elements, art(0).strokes);
+      paintAll(strokeCtxs[0], texN, t, elements, art(0).strokes);
     }
     renderer.touchStrokes(i);
   }
@@ -352,7 +357,7 @@ function placementOf(i = 0) {
 }
 
 function rebuildMask() {
-  paintMask(maskCtx, N_TILE, t, state.edges2);
+  paintMask(maskCtx, texN, t, state.edges2);
   renderer.setMask(maskCanvas);
 }
 
@@ -404,6 +409,26 @@ function endDrags() {
   shapeDrag = null;
 }
 
+// The tile texture is larger while free sides are in use (the tile then fills only part of the texture domain,
+// so the lines would be soft). Returns true when the size changed; the canvases are then empty and must be repainted.
+function syncTexN() {
+  const want = freeActive() ? Math.min(N_TILE_FREE, renderer.limits().maxTexture) : N_TILE;
+  if (want === texN) return false;
+  texN = want;
+  for (const c of [...strokeCanvases, maskCanvas, edCanvas(0), edCanvas(1)]) { c.width = texN; c.height = texN; }
+  editorBuf = new Uint8ClampedArray(texN * texN * 4);
+  renderer.setTileSize(texN);
+  return true;
+}
+// After a change of the size outside applyTiling.
+function refreshTex() {
+  if (!syncTexN()) return;
+  syncRenderer();
+  repaintStrokes();
+  markEditors();
+  requestFrame(false);
+}
+
 function applyTiling({ resetView = true } = {}) {
   endDrags();
   if (needsEven()) {
@@ -415,10 +440,11 @@ function applyTiling({ resetView = true } = {}) {
   t = tilingNow();
   curFree = freeOn();
   rescaleArts();
+  syncTexN();
   elements = paintingElements();
   syncRenderer();
   repaintStrokes();
-  if (resetView) { cancelGo(); state.view = Iso.identity(); tf.reset(); }
+  if (resetView) { cancelGo(); state.view = homeView(); tf.reset(); }
   else reduceNow();
   syncTilingUi();
   syncLayoutUi();
@@ -549,6 +575,7 @@ function setPQ(p, q, which) {
   state.p = p;
   state.q = q;
   state.preset = null;
+  if (!same) state.home = 0;
   if (!same) history.push(() => restore(before));
   applyTiling();
 }
@@ -569,6 +596,7 @@ function setLayout(two, { record = true } = {}) {
   if (two === state.two) return;
   const before = snapshot();
   state.preset = null;
+  state.home = 0;
   if (two) {
     state.two = true;
     state.oneBack = null;
@@ -599,6 +627,7 @@ function setForm(f, { record = true } = {}) {
   const before = snapshot();
   state.form = f;
   state.preset = null;
+  state.home = 0;
   if (needsEven() && state.q % 2) {
     const q2 = evenQ(state.p, state.q);
     flash(T().twoOddQ(state.q, q2));
@@ -702,7 +731,7 @@ const putArt = (a, c) => { a.strokes = c.strokes.slice(); a.image = c.image && {
 function snapshot() {
   return {
     two: state.two, form: state.form, triRows: cloneTri(state.triRows),
-    p: state.p, q: state.q, mode: state.mode, preset: state.preset,
+    p: state.p, q: state.q, mode: state.mode, preset: state.preset, home: state.home,
     oneBack: state.oneBack && { from: state.oneBack.from.slice(), to: state.oneBack.to.slice() },
     edgeSets: cloneSets(state.edgeSets),
     oneSets: cloneSets(state.oneSets),
@@ -715,7 +744,7 @@ function restore(sn) {
   state.two = sn.two;
   state.form = sn.form;
   state.triRows = cloneTri(sn.triRows);
-  state.p = sn.p; state.q = sn.q; state.mode = sn.mode; state.preset = sn.preset;
+  state.p = sn.p; state.q = sn.q; state.mode = sn.mode; state.preset = sn.preset; state.home = sn.home;
   state.oneBack = sn.oneBack && { from: sn.oneBack.from.slice(), to: sn.oneBack.to.slice() };
   state.edgeSets = cloneSets(sn.edgeSets);
   state.oneSets = cloneSets(sn.oneSets);
@@ -728,10 +757,64 @@ function restore(sn) {
   applyTiling();
 }
 
+// An example that comes with pictures (pr.files, in src/art/) is loaded first; it is shown once all of them are there.
+const presetPics = new Map(); // preset id -> Promise of its canvases
+let presetWait = null; // the id of the example that is being waited for
+function loadPicture(url, size) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const c = document.createElement('canvas');
+      c.width = size; c.height = size;
+      c.getContext('2d').drawImage(img, 0, 0, size, size);
+      resolve(c);
+    };
+    img.onerror = () => reject(new Error(`cannot load ${url}`));
+    img.src = url;
+  });
+}
+function presetPictures(pr) {
+  if (!presetPics.has(pr.id)) {
+    const size = Math.min(N_TILE_FREE, renderer.limits().maxTexture);
+    const p = Promise.all(pr.files.map((f) => loadPicture(new URL(`./art/${f}`, import.meta.url).href, size)));
+    p.catch(() => presetPics.delete(pr.id)); // a failed load may be tried again
+    presetPics.set(pr.id, p);
+  }
+  return presetPics.get(pr.id);
+}
+
 function loadPreset(pr, record = true) {
+  presetWait = pr.files ? pr.id : null;
+  if (pr.files) {
+    presetPictures(pr).then((canvases) => {
+      if (presetWait !== pr.id) return; // another example was chosen in the meantime
+      presetWait = null;
+      holdFrames = false;
+      applyPreset(pr, record, canvases);
+    }, () => {
+      if (presetWait !== pr.id) return;
+      presetWait = null;
+      holdFrames = false;
+      flash(T().imgBad);
+      if (!record) loadPreset(PRESETS[0], false); // a deep link that failed: the default example
+      else requestFrame(false);
+    });
+    return;
+  }
+  applyPreset(pr, record);
+}
+
+function applyPreset(pr, record, canvases) {
   const before = snapshot();
   state.p = pr.p; state.q = pr.q; state.preset = pr.id; state.oneBack = null;
-  if (pr.two && pr.form === 'tri') {
+  state.home = ((pr.home || 0) * Math.PI) / 180;
+  if (pr.free) {
+    // free sides and one picture per tile, both in the free frame (a.free), placed over the whole texture domain
+    state.two = true;
+    state.form = 'poly';
+    state.freeSets[freeKey()] = pr.rows.map(cloneFree);
+    pr.files.forEach((f, i) => putArt(state.tiles[i], { strokes: [], image: { canvas: canvases[i], name: f, cx: 0, cy: 0, angle: 0, width: 2 }, bg: pr.bg[i], free: true }));
+  } else if (pr.two && pr.form === 'tri') {
     state.two = true;
     state.form = 'tri';
     const sample = buildPreset(pr, makeTiling(pr.p, pr.q));
@@ -750,7 +833,7 @@ function loadPreset(pr, record = true) {
     const sample = buildPreset(pr, makeTiling(pr.p, pr.q));
     putArt(state.one, { strokes: sample.strokes.map((s) => ({ ...s })), image: null, bg: sample.bg });
   }
-  delete state.freeSets[freeKey()];
+  if (!pr.free) delete state.freeSets[freeKey()];
   state.step = 'draw'; // a preset comes with a picture
   if (record) history.push(() => restore(before));
   applyTiling();
@@ -775,6 +858,7 @@ function setStep(step) {
   state.step = step;
   if (shapeUi) shapeUi.reset();
   if (freeOn() !== curFree) applyTiling({ resetView: false });
+  else refreshTex();
   syncStepUi();
   drawEditorGuides();
   requestFrame(false);
@@ -1160,6 +1244,7 @@ function positionHandles() {
 function edgesChanged(fast = true) {
   if (!fast) invalidateFit();
   if (freeOn() !== curFree) { applyTiling({ resetView: false }); return; }
+  if (!fast) refreshTex();
   ensureFree();
   syncShaped();
   syncFreeData();
@@ -1548,7 +1633,7 @@ function goTo(kind) {
 
 function goHome() {
   cancelGo();
-  state.view = Iso.identity();
+  state.view = homeView();
   tf.reset(); // the triangle's points are in original coordinates: it is back where it was placed
   requestFrame(false);
 }
@@ -1792,12 +1877,13 @@ function main() {
   applyLang();
   // optional deep link: ?preset=ripples or ?p=5&q=4&mode=mirror (p, q kept within 3..10)
   const pre = PRESETS.find((x) => x.id === params.get('preset')) || PRESETS[0];
+  if (pre.files) holdFrames = true; // nothing is drawn until its pictures are there
   loadPreset(pre, false);
   const num = (k) => { const v = parseInt(params.get(k), 10); return Number.isFinite(v) ? Math.min(10, Math.max(3, v)) : null; };
   const pp = num('p');
   const qq = num('q');
   let changed = false;
-  if (pp !== null && qq !== null && isHyperbolic(pp, qq)) { state.p = pp; state.q = qq; state.preset = null; changed = true; }
+  if (!pre.files && pp !== null && qq !== null && isHyperbolic(pp, qq)) { state.p = pp; state.q = qq; state.preset = null; changed = true; }
   const mode = PRESETS.some((x) => x.id === params.get('preset')) ? null : params.get('mode'); // a named preset wins
   if (changed) {
     if (needsEven() && state.q % 2) {
