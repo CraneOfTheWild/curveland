@@ -238,7 +238,7 @@ vec4 shadeFree(vec2 w0, float r2, float px, float edgeA) {
   vec2 z = w0;
   bool odd;
   bool ok;
-  if (uMode == 3) {
+  if (uMode == 3 && uShaped != 2) {
     ok = foldTilePar(z, odd);
     if (odd) z = reflectSide(z, 0);
   } else {
@@ -646,6 +646,8 @@ export class HyperRenderer {
       const N = 1024;
       gl.bindTexture(gl.TEXTURE_2D, this.freeSdfTex);
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, N, 2 * N, 0, gl.RED, gl.FLOAT, fr.sdf);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);

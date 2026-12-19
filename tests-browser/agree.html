@@ -10,6 +10,8 @@ import { makeTiling, foldToDomain, isModeValid, reduceView, MODES } from '../src
 import { HyperRenderer } from '../src/render.js';
 import { ownerTri, triUniforms } from '../src/geometry/tripair.js';
 import { oneStraight, setOneEdge, ownerOne, makeTwoTiling, ownerOf, paintMask, edgeOffset, fermi, sectorOf, reflect, limitOut, limitIn } from '../src/geometry/twotile.js';
+import { makeFreeTiling, ownerFree, freeShaderData } from '../src/geometry/freetile.js';
+import { freeExample } from '../src/geometry/freeexample.js';
 import { isPoly, polyUD, signedDistance, halfToFull } from '../src/geometry/sidecurve.js';
 
 // how far (in d) a point is from the curve of a side: polylines by their signed distance
@@ -203,6 +205,53 @@ window.runAgree = function () {
     }
     out.push({ p, q, mode: ri ? 'tri-drawn' : 'tri', n, bad, maxErr: +maxErr.toFixed(4) });
   }
+  // free sides: strongly overhanging sides, any {p,q}. The colour says which tile (blue 128 = tile 1,
+  // 255 = tile 2) and where in its frame ownerFree samples. Points close to an outline are skipped.
+  for (const [form, p, q] of [['poly', 6, 4], ['poly', 4, 6], ['poly', 3, 8], ['poly', 5, 4], ['tri', 6, 4], ['tri', 4, 6], ['tri', 3, 8], ['tri', 5, 4], ['tri', 7, 3], ['one', 6, 4], ['one', 4, 6], ['one', 3, 8], ['one', 5, 4], ['one', 7, 3]]) {
+    const t = makeFreeTiling(p, q);
+    const ex = freeExample(t, form, form === 'tri' ? 1 : 0, { scales: [1.2, 1, 0.8, 0.5, 0.3, 0.2, 0.1] });
+    if (!ex) { out.push({ p, q, mode: 'free-' + form + '-none', n: 1, bad: 1, maxErr: 1 }); continue; }
+    const g = ex.geom;
+    const data = freeShaderData(g, t.s);
+    let view = Iso.identity();
+    for (let i = 0; i < 4; i++) view = dragIso([(rnd() - .5) * 1.2, (rnd() - .5) * 1.2], [(rnd() - .5) * 1.2, (rnd() - .5) * 1.2]).compose(view);
+    view = reduceView(t, g.f.mode, view).view;
+    if (form === 'one') r.setTiling(t, 'rotate', true);
+    else r.setTiling(t, 'two', form === 'tri' ? 'tri' : false);
+    r.setStrokes(grad, 0);
+    r.setStrokes(grad2, 1);
+    r.setBackground('#000000', 0);
+    r.setBackground('#000000', 1);
+    r.setFree(data);
+    r.draw(view, { ss: 1, diskFrac: 1 });
+    const buf = new Uint8Array(W * W * 4);
+    gl.readPixels(0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const inv = view.inverse();
+    const NN = 1024;
+    let n = 0, bad = 0, maxErr = 0;
+    for (let k = 0; k < 4000; k++) {
+      const px = Math.floor(rnd() * W), py = Math.floor(rnd() * W);
+      const zs = [((px + 0.5) - W / 2) / (W / 2), -((py + 0.5) - W / 2) / (W / 2)];
+      if (Math.hypot(zs[0], zs[1]) > 0.8) continue;
+      const x = inv.apply(zs);
+      const o = ownerFree(g, x);
+      if (o.tile < 0 || !o.ok) continue;
+      const fz = foldToDomain(t, g.f.mode, x).z;
+      if (Math.abs(fz[1]) < 0.012) continue;
+      const tx = Math.min(NN - 1, Math.max(0, Math.floor((o.w[0] / t.s / 2 + 0.5) * NN)));
+      const ty = Math.min(NN - 1, Math.max(0, Math.floor((0.5 - o.w[1] / t.s / 2) * NN)));
+      if (Math.abs(data.sdf[o.tile * NN * NN + ty * NN + tx]) < 0.004) continue;
+      const u = (o.w[0] / t.s) / 2 + 0.5, v = 0.5 - (o.w[1] / t.s) / 2;
+      const ix = ((W - 1 - py) * W + px) * 4;
+      const e = Math.max(Math.abs(buf[ix] / 255 - u), Math.abs(buf[ix + 1] / 255 - v));
+      const tileOk = form === 'one' || (buf[ix + 2] > 200) === (o.tile === 1);
+      n++;
+      if (e > 0.02 || !tileOk) bad++;
+      maxErr = Math.max(maxErr, e);
+    }
+    out.push({ p, q, mode: 'free-' + form, n, bad, maxErr: +maxErr.toFixed(4) });
+  }
+  r.setFree(null);
   return out;
 };
 window.agreeReady = true;
