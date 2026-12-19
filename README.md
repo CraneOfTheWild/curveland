@@ -10,7 +10,7 @@ Modules do not load over `file://`, so serve the folder:
 
     python3 -m http.server 8000
 
-and open http://localhost:8000/. Use `?lang=nl` or `?lang=en` to force a language; `?preset=sunflower` (also `kaleidoscope`, `ripples`, `stardust`, `fishbird`, `angeldevil`, `triangle`) or `?p=7&q=3&mode=mirror` or `?mode=two` (two tiles) to deep link (a named preset wins over `mode`; p and q still apply, and an odd q in two-tile mode is moved to an even one with a message). A browser with WebGL2 is required. All URLs are relative, so it works from a subpath.
+and open http://localhost:8000/. Use `?lang=nl` or `?lang=en` to force a language; `?preset=sunflower` (also `kaleidoscope`, `ripples`, `stardust`, `fishbird`, `angeldevil`, `goddessbeast`, `triangle`) or `?p=7&q=3&mode=mirror` or `?mode=two` (two tiles) to deep link (a named preset wins over `mode`; p and q still apply, and an odd q in two-tile mode is moved to an even one with a message). A browser with WebGL2 is required. All URLs are relative, so it works from a subpath.
 
 To copy the app into the portfolio site (Hugo), run `tools/install-to-site.sh <site-root>`; it replaces only `static/project/curveland/app/` there.
 
@@ -26,7 +26,7 @@ Rendered check that the shader and the JS fold agree (including which tile owns 
     CHROMIUM_PATH=/path/to/chromium \
     node tests-browser/run-agree.mjs http://127.0.0.1:8000
     node tests-browser/run-layout.mjs http://127.0.0.1:8000   # disk, panel and pressed button stay put when switching modes
-    node tests-browser/run-preset.mjs http://127.0.0.1:8000   # angel and devil example: deep link, upright, undo, switching, texture, PNG
+    node tests-browser/run-preset.mjs http://127.0.0.1:8000 [angeldevil|goddessbeast|pairs]   # the picture examples: deep link, upright, undo, switching, texture, PNG (default all; split to keep runs short)
     node tests-browser/run-editor.mjs http://127.0.0.1:8000   # free-mode editor window: fit, refit, tap/remove/straighten, touch, PNG
 
 ## Layout
@@ -81,7 +81,7 @@ Points are complex numbers in the unit disk; an isometry is z -> (a w + b) / (co
 - Whole-tile mirroring and two-tile mode need an even q.
 - With one tile and a curved side, ink no longer bleeds over the tile border into the neighbour; strokes are cut at the curve. The handle range is smaller than with two tiles.
 - Sides are no longer limited to a kite (`docs/adr/0007-free-sides-beyond-the-kite.md`): a side may go anywhere as long as it crosses neither itself nor any copy of any side, and stays inside the drawing area (about 0.95 of the texture domain). Very tangled sides can be refused (validation cap) and take up to a second to check; free sides are kept per p, q and form. Where the two tiles meet the shader blends at texture resolution, so edges are about one pixel soft. Existing strokes of the other drawing mode are kept but not shown while you are in two-tile mode.
-- The `angeldevil` example (pictures in `src/art/`, made as SVG; free sides; the opening view is turned 54 degrees so the angel in the middle stands upright) loads its two pictures first and shows nothing until both are there. While free sides are in use the tile textures are 2048 px instead of 1024 (`docs/adr/0008-picture-presets-and-larger-free-texture.md`).
+- The `angeldevil` and `goddessbeast` examples (pictures in `src/art/`: SVG for the angel and devil, 2048 px WebP for the coloured goddess and beast, whose vector form was 4 MB; free sides; the opening view is turned 54 degrees so the figure in the middle stands upright; the pictures are fetched only when the example is chosen) loads its two pictures first and shows nothing until both are there. While free sides are in use the tile textures are 2048 px instead of 1024 (`docs/adr/0008-picture-presets-and-larger-free-texture.md`, `docs/adr/0009-raster-pictures-for-heavy-examples.md`).
 - PNG export sizes above the GPU's texture limit are not offered; 8192 px is heavy on weak GPUs.
 
 A stroke with `fill: true` is a closed outline that is filled instead of stroked (the `triangle` preset uses it).
