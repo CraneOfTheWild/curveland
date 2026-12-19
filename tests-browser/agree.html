@@ -8,6 +8,8 @@
 import { Iso, dragIso, hnorm } from '../src/geometry/hyperbolic.js';
 import { makeTiling, foldToDomain, isModeValid, reduceView, MODES } from '../src/geometry/tiling.js';
 import { HyperRenderer } from '../src/render.js';
+import { ownerTri, triUniforms } from '../src/geometry/tripair.js';
+import { oneStraight, setOneEdge, ownerOne, makeTwoTiling, ownerOf, paintMask, edgeOffset, fermi, sectorOf, reflect } from '../src/geometry/twotile.js';
 
 let seed = 99;
 const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
@@ -60,6 +62,130 @@ window.runAgree = function () {
       maxErr = Math.max(maxErr, e);
     }
     out.push({ p, q, mode, n, bad, maxErr: +maxErr.toFixed(4) });
+  }
+  // two alternating tiles: the same gradient in both tile textures; each pixel must show the
+  // frame position of the tile that ownerOf names (points right on a shared edge are skipped)
+  for (const [p, q] of [[6, 4], [4, 6], [5, 4]]) {
+    const t = makeTwoTiling(p, q);
+    const edges = Array.from({ length: p }, (_, k) => [0.5 * Math.sin(k + 1), -0.5, 0.6 * Math.cos(k)]);
+    const mc = document.createElement('canvas');
+    mc.width = mc.height = N;
+    paintMask(mc.getContext('2d'), N, t, edges);
+    let view = Iso.identity();
+    for (let i = 0; i < 4; i++) view = dragIso([(rnd() - .5) * 1.2, (rnd() - .5) * 1.2], [(rnd() - .5) * 1.2, (rnd() - .5) * 1.2]).compose(view);
+    view = reduceView(t, 'two', view).view;
+    r.setTiling(t, 'two');
+    r.setStrokes(grad, 0);
+    r.setStrokes(grad, 1);
+    r.setBackground('#000000', 0);
+    r.setBackground('#000000', 1);
+    r.setMask(mc);
+    r.draw(view, { ss: 1, diskFrac: 1 });
+    const buf = new Uint8Array(W * W * 4);
+    gl.readPixels(0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const inv = view.inverse();
+    let n = 0, bad = 0, maxErr = 0;
+    for (let k = 0; k < 4000; k++) {
+      const px = Math.floor(rnd() * W), py = Math.floor(rnd() * W);
+      const zs = [((px + 0.5) - W / 2) / (W / 2), -((py + 0.5) - W / 2) / (W / 2)];
+      if (Math.hypot(zs[0], zs[1]) > 0.8) continue;
+      const x = inv.apply(zs);
+      const f = foldToDomain(t, 'tile', x);
+      if (!f.ok) continue;
+      const kk = sectorOf(t, f.z);
+      const fy = fermi(t, kk, f.g.flip ? reflect(t, kk, f.z) : f.z);
+      if (Math.abs(fy.d - edgeOffset(t, edges[kk], fy.u)) < 0.12) continue;
+      const o = ownerOf(t, edges, x);
+      const u = (o.w[0] / t.s) / 2 + 0.5, v = 0.5 - (o.w[1] / t.s) / 2;
+      const ix = ((W - 1 - py) * W + px) * 4;
+      const e = Math.max(Math.abs(buf[ix] / 255 - u), Math.abs(buf[ix + 1] / 255 - v));
+      n++;
+      if (e > 0.02) bad++;
+      maxErr = Math.max(maxErr, e);
+    }
+    out.push({ p, q, mode: 'two', n, bad, maxErr: +maxErr.toFixed(4) });
+  }
+  // one tile, rotate mode, shaped sides: each pixel must show the position of the sample point
+  // ownerOne names (points right on the curve or on the axis O V are skipped)
+  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3]]) {
+    const t = makeTiling(p, q);
+    const edges = oneStraight(p);
+    setOneEdge(edges, 0, 0.8);
+    setOneEdge(edges, 1, -0.5);
+    const mc = document.createElement('canvas');
+    mc.width = mc.height = N;
+    paintMask(mc.getContext('2d'), N, t, edges);
+    let view = Iso.identity();
+    for (let i = 0; i < 4; i++) view = dragIso([(rnd() - .5) * 1.2, (rnd() - .5) * 1.2], [(rnd() - .5) * 1.2, (rnd() - .5) * 1.2]).compose(view);
+    view = reduceView(t, 'rotate', view).view;
+    r.setTiling(t, 'rotate', true);
+    r.setStrokes(grad, 0);
+    r.setBackground('#000000', 0);
+    r.setMask(mc);
+    r.draw(view, { ss: 1, diskFrac: 1 });
+    const buf = new Uint8Array(W * W * 4);
+    gl.readPixels(0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const inv = view.inverse();
+    let n = 0, bad = 0, maxErr = 0;
+    for (let k = 0; k < 4000; k++) {
+      const px = Math.floor(rnd() * W), py = Math.floor(rnd() * W);
+      const zs = [((px + 0.5) - W / 2) / (W / 2), -((py + 0.5) - W / 2) / (W / 2)];
+      if (Math.hypot(zs[0], zs[1]) > 0.8) continue;
+      const o = ownerOne(t, edges, inv.apply(zs));
+      if (!o.ok || Math.abs(o.z[1]) < 0.012) continue; // right on the axis O V the fold flips (float32 noise)
+      const fy = fermi(t, o.k, o.z);
+      if (Math.abs(fy.d - edgeOffset(t, edges[o.k], fy.u)) < 0.1) continue;
+      const u = (o.y[0] / t.s) / 2 + 0.5, v = 0.5 - (o.y[1] / t.s) / 2;
+      const ix = ((W - 1 - py) * W + px) * 4;
+      const e = Math.max(Math.abs(buf[ix] / 255 - u), Math.abs(buf[ix + 1] / 255 - v));
+      n++;
+      if (e > 0.02) bad++;
+      maxErr = Math.max(maxErr, e);
+    }
+    out.push({ p, q, mode: 'shaped', n, bad, maxErr: +maxErr.toFixed(4) });
+  }
+  // triangle form of two tiles: the colour says which tile (blue channel 128 = tile 1, 255 = tile 2)
+  // and where in it ownerTri samples (the shader reads a 129-sample offset table)
+  const grad2 = document.createElement('canvas');
+  grad2.width = grad2.height = N;
+  const g2 = grad2.getContext('2d');
+  g2.drawImage(grad, 0, 0);
+  g2.fillStyle = 'rgb(0,0,255)';
+  g2.globalCompositeOperation = 'lighten';
+  g2.fillRect(0, 0, N, N);
+  g2.globalCompositeOperation = 'source-over';
+  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3]]) {
+    const t = makeTiling(p, q);
+    const rows = [[0.9, -0.4, 0.5, -0.8, 0.3], [-0.6, 0.7, 0.2, 0.9, -0.5], [0.4, -0.9, 0.6, 0.1, -0.7]];
+    let view = Iso.identity();
+    for (let i = 0; i < 4; i++) view = dragIso([(rnd() - .5) * 1.2, (rnd() - .5) * 1.2], [(rnd() - .5) * 1.2, (rnd() - .5) * 1.2]).compose(view);
+    view = reduceView(t, 'rotate', view).view;
+    r.setTiling(t, 'two', 'tri');
+    r.setTri(triUniforms(t, rows));
+    r.setStrokes(grad, 0);
+    r.setStrokes(grad2, 1);
+    r.setBackground('#000000', 0);
+    r.setBackground('#000000', 1);
+    r.draw(view, { ss: 1, diskFrac: 1 });
+    const buf = new Uint8Array(W * W * 4);
+    gl.readPixels(0, 0, W, W, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+    const inv = view.inverse();
+    let n = 0, bad = 0, maxErr = 0;
+    for (let k = 0; k < 4000; k++) {
+      const px = Math.floor(rnd() * W), py = Math.floor(rnd() * W);
+      const zs = [((px + 0.5) - W / 2) / (W / 2), -((py + 0.5) - W / 2) / (W / 2)];
+      if (Math.hypot(zs[0], zs[1]) > 0.8) continue;
+      const o = ownerTri(t, rows, inv.apply(zs));
+      if (Math.abs(o.w[1]) < 0.012) continue;
+      const u = (o.w[0] / t.s) / 2 + 0.5, v = 0.5 - (o.w[1] / t.s) / 2;
+      const ix = ((W - 1 - py) * W + px) * 4;
+      const e = Math.max(Math.abs(buf[ix] / 255 - u), Math.abs(buf[ix + 1] / 255 - v));
+      const tileOk = (buf[ix + 2] > 200) === (o.tile === 1);
+      n++;
+      if (e > 0.02 || !tileOk) bad++;
+      maxErr = Math.max(maxErr, e);
+    }
+    out.push({ p, q, mode: 'tri', n, bad, maxErr: +maxErr.toFixed(4) });
   }
   return out;
 };

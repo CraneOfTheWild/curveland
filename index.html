@@ -43,6 +43,12 @@
         <div id="status" class="status" role="status" aria-live="polite"></div>
       </div>
       <div class="stage-bar">
+        <div class="goto" role="group" aria-labelledby="goTitle">
+          <span id="goTitle" class="goto-title"></span>
+          <button type="button" id="goTile" class="btn small" data-go="tile"></button>
+          <button type="button" id="goCorner" class="btn small" data-go="corner"></button>
+          <button type="button" id="goSide" class="btn small" data-go="side"></button>
+        </div>
         <button type="button" id="backBtn" class="btn"></button>
         <label class="check"><input type="checkbox" id="edgesChk"> <span id="edgesLbl"></span></label>
         <span id="walkHint" class="hint"></span>
@@ -65,45 +71,97 @@
       </div>
 
       <div role="tabpanel" id="pane-draw" aria-labelledby="tab-draw" class="pane">
-        <div class="editor" id="editor">
-          <canvas id="editorCanvas" width="1024" height="1024" tabindex="0"></canvas>
-          <svg id="editorOverlay" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+        <fieldset class="layout-pick" id="layoutPick">
+          <legend id="layoutLbl"></legend>
+          <label class="lay"><input type="radio" name="layout" value="one" checked><span class="mt" id="layoutOneLbl"></span></label>
+          <label class="lay"><input type="radio" name="layout" value="two"><span class="mt" id="layoutTwoLbl"></span></label>
+          <p class="note small" id="layoutDesc"></p>
+        </fieldset>
+        <fieldset class="layout-pick" id="formPick" hidden>
+          <legend id="formLbl"></legend>
+          <label class="lay"><input type="radio" name="form" value="tri"><span class="mt" id="formTriLbl"></span></label>
+          <label class="lay"><input type="radio" name="form" value="poly" checked><span class="mt" id="formPolyLbl"></span></label>
+          <p class="note small" id="formDesc"></p>
+        </fieldset>
+        <fieldset class="layout-pick step-pick" id="stepSwitch">
+          <label class="lay"><input type="radio" name="step" value="shape"><span class="mt" id="stepShapeLbl"></span></label>
+          <label class="lay"><input type="radio" name="step" value="draw" checked><span class="mt" id="stepDrawLbl"></span></label>
+        </fieldset>
+        <div class="editors" id="editors">
+          <figure class="tilecard" id="card0">
+            <figcaption class="tilelbl" id="cardLbl0" hidden></figcaption>
+            <div class="editor" id="editor">
+              <canvas id="editorCanvas" width="1024" height="1024" tabindex="0"></canvas>
+              <svg id="editorOverlay" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+              <svg class="handles" id="handles0" viewBox="-1 -1 2 2"></svg>
+            </div>
+            <div class="tilectl draw-only" id="tileCtl0" hidden>
+              <label class="field"><span class="lbl" id="tileBgLbl0"></span><input type="color" id="bgInput0" value="#ffd9a8"></label>
+              <button type="button" class="btn small" id="tileUp0"></button>
+              <button type="button" class="btn small" id="tileRm0" hidden></button>
+            </div>
+          </figure>
+          <figure class="tilecard" id="card1" hidden>
+            <figcaption class="tilelbl" id="cardLbl1"></figcaption>
+            <div class="editor" id="editor2">
+              <canvas id="editorCanvas2" width="1024" height="1024" tabindex="0"></canvas>
+              <svg id="editorOverlay2" viewBox="-1 -1 2 2" aria-hidden="true"></svg>
+              <svg class="handles" id="handles1" viewBox="-1 -1 2 2"></svg>
+            </div>
+            <div class="tilectl draw-only" id="tileCtl1">
+              <label class="field"><span class="lbl" id="tileBgLbl1"></span><input type="color" id="bgInput1" value="#bfe3f2"></label>
+              <button type="button" class="btn small" id="tileUp1"></button>
+              <button type="button" class="btn small" id="tileRm1" hidden></button>
+            </div>
+          </figure>
         </div>
-        <p class="note" id="editorHint"></p>
+        <div class="shapebox" id="shapeBox" hidden>
+          <p class="note" id="shapeHint"></p>
+          <button type="button" class="btn small" id="shapeReset"></button>
+        </div>
+        <div class="shapebox" id="shapeBlocked" hidden>
+          <p class="note" id="shapeBlockedText"></p>
+          <div class="row">
+            <button type="button" class="btn small" id="shapeToRotate"></button>
+            <button type="button" class="btn small" id="shapeToTwo"></button>
+          </div>
+        </div>
+        <p class="note draw-only" id="editorHint"></p>
         <div class="tools" role="group" id="toolGroup">
-          <button type="button" class="tool" data-tool="pen" aria-pressed="true">
+          <button type="button" class="tool draw-only" data-tool="pen" aria-pressed="true">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20l1-5L16 4l4 4L9 19z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span></span>
           </button>
-          <button type="button" class="tool" data-tool="eraser" aria-pressed="false">
+          <button type="button" class="tool draw-only" data-tool="eraser" aria-pressed="false">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15l8-9 6 5-6 8H8zM9 19h11" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg><span></span>
           </button>
-          <button type="button" class="tool" data-tool="image" aria-pressed="false" id="toolImage" hidden>
+          <button type="button" class="tool draw-only" data-tool="image" aria-pressed="false" id="toolImage" hidden>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg><span></span>
           </button>
           <button type="button" class="tool plain" id="undoBtn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 7L4 12l5 5M4 12h10a6 6 0 010 8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span>
           </button>
-          <button type="button" class="tool plain" id="clearBtn">
+          <button type="button" class="tool plain draw-only" id="clearBtn">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg><span></span>
           </button>
         </div>
-        <div class="row">
+        <div class="row draw-only">
           <div class="field grow">
             <span class="lbl" id="colorLbl"></span>
             <div class="swatches" id="swatches" role="group" aria-labelledby="colorLbl"></div>
           </div>
           <label class="field"><span class="lbl" id="customLbl"></span><input type="color" id="colorInput" value="#ff7a59"></label>
-          <label class="field"><span class="lbl" id="bgLbl"></span><input type="color" id="bgInput" value="#14313b"></label>
+          <label class="field" id="bgField"><span class="lbl" id="bgLbl"></span><input type="color" id="bgInput" value="#14313b"></label>
         </div>
-        <label class="field"><span class="lbl" id="widthLbl"></span>
+        <label class="field draw-only"><span class="lbl" id="widthLbl"></span>
           <input type="range" id="widthInput" min="2" max="48" value="14"></label>
 
-        <div class="upload" id="uploadBox">
+        <div class="upload draw-only" id="uploadBox">
           <button type="button" class="btn" id="uploadBtn"></button>
           <input type="file" id="fileInput" accept="image/*" hidden>
           <span class="hint" id="uploadDrop"></span>
           <p class="note privacy" id="uploadPrivacy"></p>
           <div id="imageControls" hidden>
+            <p class="note" id="imgForNote" hidden></p>
             <label class="field"><span class="lbl" id="imgSizeLbl"></span><input type="range" id="imgSize" min="10" max="1000" value="120"></label>
             <label class="field"><span class="lbl" id="imgRotLbl"></span><input type="range" id="imgRot" min="-180" max="180" value="0"></label>
             <div class="row"><button type="button" class="btn small" id="imgFill"></button>
@@ -123,6 +181,7 @@
         <p class="note" id="tilingInfo"></p>
         <p class="note small" id="tilingNote"></p>
         <h2 id="symH" class="sub"></h2>
+        <p class="note" id="twoSymNote" hidden></p>
         <div class="modes" id="modes" role="radiogroup" aria-labelledby="symH">
           <label class="mode"><input type="radio" name="mode" value="rotate"><span class="mt"></span><span class="md"></span></label>
           <label class="mode"><input type="radio" name="mode" value="mirror"><span class="mt"></span><span class="md"></span></label>

@@ -3,8 +3,9 @@
 
 export const FOLD_GLSL = /* glsl */ `
 #define MAXIT 64
-uniform int uMode;        // 0 rotate, 1 mirror, 2 tile
+uniform int uMode;        // 0 rotate, 1 mirror, 2 tile, 3 two alternating tiles
 uniform int uP;
+uniform int uShaped;      // 1: one tile, rotate mode, shaped sides (art only invariant under the p rotations); 2: two triangular tiles
 uniform float uPiP;       // pi/p
 uniform vec2 uRefl;       // (cos 2pi/p, sin 2pi/p)
 uniform vec2 uCircC;      // centre of the geodesic circle through V and M
@@ -61,10 +62,66 @@ bool foldTile(inout vec2 z) {
   return false;
 }
 
+// Same fold as foldTile, also telling whether an odd number of reflections was used (two tiles).
+bool foldTilePar(inout vec2 z, out bool odd) {
+  odd = false;
+  for (int i = 0; i < MAXIT; i++) {
+    bool changed = false;
+    for (int k = 0; k < 12; k++) {
+      if (k >= uP) break;
+      float ang = uPiP * (1.0 + 2.0 * float(k));
+      vec2 c = uCc * vec2(cos(ang), sin(ang));
+      vec2 d = z - c;
+      float d2 = dot(d, d);
+      if (d2 < uCircR2) {
+        z = c + uCircR2 * d / d2;
+        odd = !odd;
+        changed = true;
+      }
+    }
+    if (!changed) return true;
+  }
+  return false;
+}
+
+// Side (0..p-1) whose wedge contains the folded point z of the p-gon.
+int sideOf(vec2 z) {
+  float a = atan(z.y, z.x);
+  if (a < 0.0) a += 6.28318530718;
+  return min(uP - 1, int(floor(a / (2.0 * uPiP))));
+}
+
+// Reflection in side k of the p-gon.
+vec2 reflectSide(vec2 z, int k) {
+  float ang = uPiP * (1.0 + 2.0 * float(k));
+  vec2 c = uCc * vec2(cos(ang), sin(ang));
+  vec2 d = z - c;
+  return c + uCircR2 * d / dot(d, d);
+}
+
+// Half turn about the midpoint of side k of the p-gon: reflection in the side followed by the
+// reflection in the radial line at angle A (1 + 2k) (same arithmetic as halfTurn in twotile.js).
+vec2 halfTurnSide(vec2 z, int k) {
+  vec2 r = reflectSide(z, k);
+  float th = 2.0 * uPiP * (1.0 + 2.0 * float(k));
+  float c = cos(th), s = sin(th);
+  return vec2(c * r.x + s * r.y, s * r.x - c * r.y);
+}
+
 // Returns the point of the texture domain that stands for z.
-// zt: the folded point inside T / polygon (before the rotate-mode half-turn trick), used for tile edges.
+// zt: the folded point inside T / polygon (before the rotate-mode half-turn trick), used for figure edges.
 vec2 domainPoint(vec2 z, out bool ok, out vec2 zt) {
   bool odd = false;
+  if (uMode == 3) { ok = true; zt = z; return z; } // image placement in a tile's own frame: no folding
+  if (uMode == 0 && uShaped == 1) { // rotations only: wedge -A..A around the centre
+    float w = 2.0 * uPiP;
+    float j = floor(atan(z.y, z.x) / w + 0.5);
+    float c = cos(-j * w), s = sin(-j * w);
+    ok = true;
+    z = vec2(c * z.x - s * z.y, s * z.x + c * z.y);
+    zt = z;
+    return z;
+  }
   if (uMode == 2) ok = foldTile(z); else ok = foldMirror(z, odd);
   zt = z;
   if (uMode == 0 && odd) z.y = -z.y;
@@ -88,10 +145,12 @@ float edgeDistance(vec2 zt) {
 `;
 
 /** Uniform values for FOLD_GLSL. */
-export function foldUniforms(t, mode) {
+export function foldUniforms(t, mode, shaped = false) {
+  const sh = mode === 'rotate' ? (shaped === true ? 1 : 0) : mode === 'two' && shaped === 'tri' ? 2 : 0;
   return {
-    uMode: mode === 'rotate' ? 0 : mode === 'mirror' ? 1 : 2,
+    uMode: mode === 'rotate' ? 0 : mode === 'mirror' ? 1 : mode === 'tile' ? 2 : 3,
     uP: t.p,
+    uShaped: sh,
     uPiP: t.A,
     uRefl: [Math.cos(2 * t.A), Math.sin(2 * t.A)],
     uCircC: t.circC,

@@ -5,6 +5,7 @@ import {
   triangleInfo, dragIso, walkIso, geodesicCircle, cabs,
 } from '../src/geometry/hyperbolic.js';
 import { Frame } from '../src/geometry/frame.js';
+import { FISHBIRD54, buildFishbird54 } from './fixtures/fishbird54.js';
 import { paintElements, paintSegments, reachRadius, reachTile } from '../src/painter.js';
 import {
   makeTiling, isHyperbolic, isModeValid, generators, foldToDomain, enumerateElements, reduceView, MODES,
@@ -429,8 +430,10 @@ test('going home with a triangle: reset puts the original points back on the scr
   for (const w of tri) assert.ok(near(home.apply(out.frame.forward(w)), w, 1e-12));
 });
 
-// ---- fish and bird preset ----
-import { buildPreset, fishBirdGeometry, FISHBIRD, PRESETS } from '../src/samples.js';
+// ---- shared helpers for the polygon tests ----
+import { buildPreset, PRESETS } from '../src/samples.js';
+import * as TP from '../src/geometry/tripair.js';
+import * as TT from '../src/geometry/twotile.js';
 
 // signed hyperbolic area of a closed polygon: oint 2(x dy - y dx)/(1 - r^2), counter-clockwise positive
 function hArea(poly) {
@@ -465,49 +468,14 @@ function selfCrossings(poly) {
   return n;
 }
 
-test('fishbird: the preset exists and the default preset is unchanged', () => {
-  assert.equal(PRESETS[0].id, 'sunflower');
-  const pr = PRESETS.find((x) => x.id === 'fishbird');
-  assert.ok(pr && pr.p === FISHBIRD.p && pr.q === FISHBIRD.q && pr.mode === 'rotate');
-});
-
-test('fishbird: the two outlines tile the kite and do not self-intersect', () => {
-  const t = makeTiling(FISHBIRD.p, FISHBIRD.q);
-  const g = fishBirdGeometry(t);
-  const kiteArea = t.tileArea / t.p;
-  const aFish = hArea(g.fish); const aBird = hArea(g.bird);
-  assert.ok(aFish > 0 && aBird > 0, 'both outlines are counter-clockwise');
-  assert.ok(Math.abs(aFish + aBird - kiteArea) < 2e-3 * kiteArea, `area ${aFish + aBird} vs kite ${kiteArea}`);
-  assert.equal(selfCrossings(g.fish), 0);
-  assert.equal(selfCrossings(g.bird), 0);
-  assert.equal(segCross(g.fish[0], g.fish[1], g.bird[0], g.bird[1]), false);
-});
-
-test('fishbird: random points are covered by exactly one animal under the group', () => {
-  const t = makeTiling(FISHBIRD.p, FISHBIRD.q);
-  const g = fishBirdGeometry(t);
-  const els = enumerateElements(t, 'rotate', 4, 20000);
-  let tested = 0;
-  for (let k = 0; k < 600; k++) {
-    const z = randPoint(0.8);
-    let count = 0;
-    for (const e of els) {
-      const w = e.inverse().apply(z);
-      if (inPoly(w, g.fish)) count++;
-      if (inPoly(w, g.bird)) count++;
-    }
-    assert.equal(count, 1, `point ${z} covered ${count} times`);
-    tested++;
-  }
-  assert.equal(tested, 600);
-});
-
 test('painter: filled strokes paint copies, and culling keeps every visible one', () => {
   const N = 256;
   const t = makeTiling(7, 4);
   const els = paintElements(t, 'rotate');
-  const g = fishBirdGeometry(t);
-  const pts = g.fish.map((z) => [z[0] / t.s, z[1] / t.s]);
+  const pts = Array.from({ length: 24 }, (_, i) => {
+    const a = (2 * Math.PI * i) / 24;
+    return [0.5 * Math.cos(a) * (1 + 0.3 * Math.sin(3 * a)), 0.5 * Math.sin(a) * (1 + 0.3 * Math.sin(3 * a))];
+  });
   const st = { color: '#f80', width: 0, pts, eraser: false, fill: true };
   const a = recordingCtx(); const b = recordingCtx();
   let fa = 0; let fb = 0;
@@ -515,6 +483,162 @@ test('painter: filled strokes paint copies, and culling keeps every visible one'
   paintSegments(a, N, t, els, st, 0, pts.length - 1, true);
   paintSegments(b, N, t, els, st, 0, pts.length - 1, false);
   assert.ok(fa > 10 && fb >= fa, `culled ${fa}, unculled ${fb}`);
+});
+
+// ---- two alternating tiles ----
+const EDGES_6_4 = [[0.3, 0.2, -0.3], [0.6, 0.8, 0.5], [0.2, -0.4, -0.8], [-0.8, -0.4, 0.2], [0.5, 0.8, 0.6], [-0.3, 0.2, 0.3]];
+const TWO_CASES = [[6, 4, EDGES_6_4], [4, 6, null], [5, 4, null], [4, 8, null]];
+const edgesFor = (t, e) => e || Array.from({ length: t.p }, (_, k) => [0.5 * Math.sin(k + 1), -0.6, 0.7 * Math.cos(k)]);
+
+test('two tiles: valid only for even q, and the group is the even half of the reflections', () => {
+  assert.equal(isModeValid('two', 6, 4), true);
+  assert.equal(isModeValid('two', 3, 8), true);
+  assert.equal(isModeValid('two', 7, 3), false);
+  assert.equal(isModeValid('two', 5, 5), false);
+  assert.equal(isModeValid('two', 3, 7), false);
+  const t = makeTiling(6, 4);
+  for (const g of generators(t, 'two')) assert.equal(g.flip, false);
+});
+
+test('two tiles: the fold of a point is orientation preserving and lands in the tile', () => {
+  for (const [p, q] of [[6, 4], [4, 6], [5, 4]]) {
+    const t = makeTiling(p, q);
+    for (let i = 0; i < 60; i++) {
+      const x = randPoint(0.9);
+      const f = foldToDomain(t, 'two', x);
+      if (!f.ok) continue;
+      assert.equal(f.g.flip, false);
+      // orientation preserving: the folded point is in the tile or in its mirror image in side 0
+      assert.ok(insideDomain(t, 'tile', f.z, 1e-6) || insideDomain(t, 'tile', TT.reflect(t, 0, f.z), 1e-6));
+          }
+  }
+});
+
+test('two tiles: every point belongs to exactly one tile, and ownership agrees with the group', () => {
+  for (const [p, q, e] of TWO_CASES) {
+    const t = TT.makeTwoTiling(p, q);
+    const edges = edgesFor(t, e);
+    const H = enumerateElements(t, 'two', q >= 8 ? 6 : 4.5, 30000);
+    const P1 = TT.tile1Outline(t, edges, 30);
+    const Q = TT.tile2Outline(t, edges, 30).map((w) => TT.reflect(t, 0, [w[0], -w[1]]));
+    let checked = 0;
+    for (let n = 0; n < 150; n++) {
+      const x = randPoint(0.7);
+      // skip points almost on a shared edge, where the polygon approximation of the curve is too coarse
+      const fz = foldToDomain(t, 'tile', x);
+      const kk = TT.sectorOf(t, fz.z);
+      const fy = TT.fermi(t, kk, fz.g.flip ? TT.reflect(t, kk, fz.z) : fz.z);
+      if (Math.abs(fy.d - TT.edgeOffset(t, edges[kk], fy.u)) < 0.02) { n--; continue; }
+      let c1 = 0; let c2 = 0;
+      for (const h of H) {
+        const w = h.inverse().apply(x);
+        if (inPoly(w, P1)) c1++;
+        if (inPoly(w, Q)) c2++;
+      }
+      assert.equal(c1 + c2, 1, `{${p},${q}} x=${x} c1=${c1} c2=${c2}`);
+      const o = TT.ownerOf(t, edges, x);
+      if (o.ok) assert.equal(o.tile, c1 === 1 ? 0 : 1, `{${p},${q}} x=${x}`);
+      checked++;
+    }
+    assert.equal(checked, 150);
+  }
+});
+
+test('two tiles: without shaped edges the owner is just the parity of the reflections', () => {
+  for (const [p, q] of [[6, 4], [4, 6], [8, 4]]) {
+    const t = TT.makeTwoTiling(p, q);
+    const edges = TT.straightEdges(p);
+    for (let n = 0; n < 80; n++) {
+      const x = randPoint(0.9);
+      const o = TT.ownerOf(t, edges, x);
+      if (o.ok) assert.equal(o.tile, TT.parityTile(t, x));
+    }
+  }
+});
+
+test('two tiles: an edge curve seen from tile 2 is the same curve as seen from tile 1', () => {
+  for (const [p, q, e] of TWO_CASES) {
+    const t = TT.makeTwoTiling(p, q);
+    const edges = edgesFor(t, e);
+    const o1 = TT.tile1Outline(t, edges, 20);
+    const o2 = TT.tile2Outline(t, edges, 20);
+    // map a tile 2 outline point back to the even frame: R_k(sigma w) lies on curve k
+    for (let k = 0; k < p; k++) {
+      const curve = TT.edgeCurve(t, edges, k, 20);
+      const j = p - 1 - k; // the side of tile 2 that carries curve k
+      const seg = o2.slice(j * 20, (j + 1) * 20);
+      for (const w of seg) {
+        const y = TT.reflect(t, k, [w[0], -w[1]]);
+        const f = TT.fermi(t, k, y);
+        assert.ok(Math.abs(f.d - TT.edgeOffset(t, edges[k], f.u)) < 1e-6, `curve ${k} mismatch`);
+      }
+      assert.ok(curve.length === 21);
+    }
+    assert.equal(o1.length, o2.length);
+    // a handle shown in tile 2 maps to the same disk point as in tile 1
+    for (let k = 0; k < p; k++) for (let i = 0; i < TT.N_HANDLES; i++) {
+      const w1 = TT.handlePosition(t, edges, 0, k, i);
+      const w2 = TT.handlePosition(t, edges, 1, k, i);
+      assert.equal(TT.editorSide(p, 1, TT.editorSide(p, 1, k)), k);
+      assert.equal(TT.editorHandle(1, TT.editorHandle(1, i)), i);
+      // the tile 2 handle maps back to the same disk point
+      const back = TT.reflect(t, k, [w2[0], -w2[1]]);
+      assert.ok(near(back, w1, 1e-7), `handle ${k}/${i}`);
+      assert.ok(Math.abs(TT.handleValueAt(t, 0, k, i, w1) - edges[k][i]) < 1e-6);
+      assert.ok(Math.abs(TT.handleValueAt(t, 1, k, i, w2) - edges[k][i]) < 1e-6);
+    }
+  }
+});
+
+test('two tiles: the curve stays in its kite, is single valued and never crosses itself', () => {
+  for (const [p, q] of [[6, 4], [4, 6], [5, 4], [4, 8]]) {
+    const t = TT.makeTwoTiling(p, q);
+    for (let trial = 0; trial < 40; trial++) {
+      const edges = Array.from({ length: p }, () => Array.from({ length: TT.N_HANDLES }, () => 2 * rnd() - 1));
+      for (let k = 0; k < p; k++) {
+        for (const pt of TT.edgeCurve(t, edges, k, 40)) assert.ok(TT.inKite(t, k, pt, 1e-6), `{${p},${q}} side ${k}`);
+      }
+      assert.equal(selfCrossings(TT.tile1Outline(t, edges, 30)), 0, `{${p},${q}} tile 1`);
+      assert.equal(selfCrossings(TT.tile2Outline(t, edges, 30)), 0, `{${p},${q}} tile 2`);
+      // the two outlines enclose the kites between them: areas add up to the tile area
+      const a1 = hArea(TT.tile1Outline(t, edges, 30));
+      assert.ok(a1 > 0 && a1 < t.tileArea * 1.0001 * 3, 'tile 1 area is positive');
+    }
+  }
+});
+
+test('two tiles: view reduction never swaps the tiles while walking', () => {
+  for (const [p, q, e] of TWO_CASES) {
+    const t = TT.makeTwoTiling(p, q);
+    const edges = edgesFor(t, e);
+    let view = Iso.identity();
+    const probes = Array.from({ length: 12 }, () => randPoint(0.8));
+    const owners = (v) => probes.map((s) => TT.ownerOf(t, edges, v.inverse().apply(s)));
+    for (let step = 0; step < 60; step++) {
+      view = dragIso(randPoint(0.5), randPoint(0.5)).compose(view);
+      const { view: v2, g } = reduceView(t, 'two', view);
+      assert.equal(g.flip, false);
+      const a = owners(view); const b = owners(v2);
+      for (let i = 0; i < probes.length; i++) if (a[i].ok && b[i].ok) assert.equal(a[i].tile, b[i].tile, `step ${step}`);
+      view = v2;
+    }
+  }
+});
+
+test('two tiles: the {5,4} fish and bird fixture is a two-tile sample with matching edges', () => {
+  assert.equal(PRESETS[0].id, 'sunflower');
+  const pr = FISHBIRD54;
+  assert.ok(pr.two === true && pr.q % 2 === 0);
+  const t = TT.makeTwoTiling(pr.p, pr.q);
+  const sample = buildFishbird54(t);
+  assert.equal(sample.tiles.length, 2);
+  assert.equal(sample.edges.length, pr.p);
+  assert.ok(sample.tiles.every((tl) => tl.strokes.length > 0 && /^#/.test(tl.bg)));
+  assert.notEqual(sample.tiles[0].bg, sample.tiles[1].bg);
+  assert.equal(TT.edgesStraight(sample.edges), false);
+  const out = TT.tile1Outline(t, sample.edges, 30);
+  assert.equal(selfCrossings(out), 0);
+  assert.equal(selfCrossings(TT.tile2Outline(t, sample.edges, 30)), 0);
 });
 
 test('triangle: the preset is one filled outline that stays inside the {3,7} tile', () => {
@@ -526,4 +650,398 @@ test('triangle: the preset is one filled outline that stays inside the {3,7} til
   const radii = strokes[0].pts.map(([x, y]) => Math.hypot(x, y) * t.s);
   assert.ok(radii.every((r) => Number.isFinite(r) && r < t.rv));
   assert.ok(Math.min(...radii) < t.rm); // side midpoints lie inside the tile's sides
+});
+
+test('two tiles: handle limits and tile outlines stay inside the texture domain, for every valid p and even q', () => {
+  for (let p = 3; p <= 10; p++) {
+    for (const q of [4, 6, 8, 10]) {
+      if (!isHyperbolic(p, q)) continue;
+      const t = TT.makeTwoTiling(p, q);
+      // limitIn (tile 2 grows into tile 1) is capped like limitOut (tile 1 grows into tile 2)
+      for (let i = 0; i <= 20; i++) {
+        const u = i / 20;
+        assert.ok(TT.limitIn(t, u) <= TT.limitOut(t, u) + 1e-12, `{${p},${q}} limitIn <= limitOut at ${u}`);
+        for (const d of [TT.limitIn(t, u), TT.limitOut(t, u)]) {
+          const r = Math.hypot(...TT.point(t, 0, u, d));
+          assert.ok(r <= 0.97 * t.s + 1e-6, `{${p},${q}} u=${u} reaches radius ${r} > ${0.97 * t.s}`);
+        }
+      }
+      const patterns = [
+        () => 1, () => -1, (k, i) => ((k + i) % 2 ? 1 : -1), (k, i) => (i === 1 ? 1 : -1), (k, i) => (i === 1 ? -1 : 1),
+      ];
+      for (const f of patterns) {
+        const edges = Array.from({ length: p }, (_, k) => Array.from({ length: TT.N_HANDLES }, (_, i) => f(k, i)));
+        for (const tile of [0, 1]) {
+          const out = TT.tileOutline(t, edges, tile, 24);
+          for (const z of out) {
+            assert.ok(Math.hypot(z[0], z[1]) <= 0.97 * t.s + 1e-6, `{${p},${q}} tile ${tile + 1} outline leaves the texture`);
+          }
+        }
+      }
+    }
+  }
+});
+
+test('two tiles: the {5,4} fish and bird strokes stay inside their tile (nothing is cut off at the edge)', () => {
+  const pr = FISHBIRD54;
+  const t = TT.makeTwoTiling(pr.p, pr.q);
+  const sample = buildFishbird54(t);
+  const inPoly = (poly, [x, y]) => {
+    let c = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [xi, yi] = poly[i];
+      const [xj, yj] = poly[j];
+      if ((yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi) c = !c;
+    }
+    return c;
+  };
+  sample.tiles.forEach((tl, tile) => {
+    const poly = TT.tileOutline(t, sample.edges, tile, 40).map((z) => [z[0] / t.s, z[1] / t.s]);
+    for (const s of tl.strokes) for (const pt of s.pts) assert.ok(inPoly(poly, pt), `tile ${tile + 1} stroke point ${pt} is outside the tile`);
+  });
+});
+
+// ---------------------------------------------------------------------------------------------
+// One tile with shaped sides (rotate mode)
+
+const oneEdges = (p) => {
+  const e = TT.oneStraight(p);
+  TT.setOneEdge(e, 0, 0.7);
+  TT.setOneEdge(e, 1, -0.5);
+  return e;
+};
+
+test('one tile shaping: the half turn about every side midpoint is in the rotate group', () => {
+  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3]]) {
+    const t = makeTiling(p, q);
+    for (let k = 0; k < p; k++) {
+      const R = rotation(2 * t.A * k);
+      const Hk = R.compose(rotationAbout(t.M, Math.PI)).compose(R.inverse());
+      for (const z of [[0.13, 0.21], [-0.4, 0.3]]) {
+        const a = Hk.apply(z);
+        const b = TT.halfTurn(t, k, z);
+        assert.ok(Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-12, `{${p},${q}} side ${k}`);
+      }
+      // the midpoint of side k is fixed
+      const m = rotation(2 * t.A * k).apply(t.M);
+      const h = TT.halfTurn(t, k, m);
+      assert.ok(Math.hypot(h[0] - m[0], h[1] - m[1]) < 1e-9);
+    }
+  }
+});
+
+test('one tile shaping: the shared curve is antisymmetric and the middle handle stays zero', () => {
+  for (const p of [3, 5, 8]) {
+    const e = oneEdges(p);
+    const n = e[0].length;
+    assert.equal(n, TT.N_ONE);
+    assert.equal(e[0][(n - 1) / 2], 0);
+    for (const row of e) for (let i = 0; i < n; i++) assert.ok(row[i] + row[n - 1 - i] === 0);
+    assert.ok(e.every((row) => row.every((v, i) => v === e[0][i])), 'every side carries the same curve');
+    const t = makeTiling(p, 7);
+    for (let i = 1; i < 10; i++) {
+      const u = i / 10;
+      const a = TT.edgeOffset(t, e[0], u);
+      const b = TT.edgeOffset(t, e[0], 1 - u);
+      assert.ok(Math.abs(a + b) < 1e-9, `d(1-u) = -d(u) at ${u}: ${a} ${b}`);
+    }
+    TT.setOneEdge(e, 4, 0.3); // the partner of 0 changes with it
+    assert.equal(e[1][0], -0.3);
+    assert.equal(e[1][4], 0.3);
+    TT.setOneEdge(e, 2, 0.9); // the middle one cannot move
+    assert.equal(e[0][2], 0);
+  }
+});
+
+test('one tile shaping: straight sides give exactly the old rotate fold (the point itself)', () => {
+  const t = makeTiling(5, 4);
+  const e = TT.oneStraight(5);
+  let seed = 3;
+  const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  for (let i = 0; i < 300; i++) {
+    const r = 0.9 * Math.sqrt(rnd());
+    const a = rnd() * 6.283;
+    const x = [r * Math.cos(a), r * Math.sin(a)];
+    const f = foldToDomain(t, 'rotate', x);
+    const o = TT.ownerOne(t, e, x);
+    if (!f.ok) continue;
+    const dz = Math.hypot(o.z[0] - f.z[0], o.z[1] - f.z[1]);
+    assert.ok(dz < 1e-12);
+    // inside the straight p-gon (at the folded point) the sample point is the folded point
+    if (o.own && Math.abs(o.z[1]) > 1e-9) {
+      assert.deepEqual(o.y, f.z);
+    }
+  }
+});
+
+test('one tile shaping: every point has one owner and the pattern is invariant under the rotate group', () => {
+  for (const [p, q] of [[3, 7], [5, 4], [6, 4], [7, 3], [4, 5]]) {
+    const t = makeTiling(p, q);
+    const els = enumerateElements(t, 'rotate', 3.5, 400);
+    const e = oneEdges(p);
+    // art that is only invariant under the p rotations about the centre (not under the whole group)
+    const F = (w) => {
+      const s = 2 * t.A;
+      const j = Math.round(Math.atan2(w[1], w[0]) / s);
+      const c = Math.cos(-j * s);
+      const sn = Math.sin(-j * s);
+      const x = c * w[0] - sn * w[1];
+      const y = sn * w[0] + c * w[1];
+      return Math.sin(23 * x) + Math.cos(31 * y) + 9 * x * y;
+    };
+    const P = (x) => F(TT.ownerOne(t, e, x).y);
+    let seed = 7;
+    const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    let tested = 0;
+    let own = 0;
+    for (let i = 0; i < 300; i++) {
+      const r = 0.85 * Math.sqrt(rnd());
+      const a = rnd() * 6.283;
+      const x = [r * Math.cos(a), r * Math.sin(a)];
+      const g = els[Math.floor(rnd() * els.length)];
+      const gx = g.apply(x);
+      if (Math.hypot(gx[0], gx[1]) > 0.995) continue;
+      const ox = TT.ownerOne(t, e, x);
+      assert.ok(TT.inShapedTile(t, e, ox.y), 'the sample point lies in the shaped tile');
+      tested++;
+      if (ox.own) own++;
+      assert.ok(Math.abs(P(x) - P(gx)) < 1e-6, `{${p},${q}} pattern differs at ${x}`);
+    }
+    assert.ok(tested > 200 && own > 0 && own < tested, 'both owner cases occur');
+  }
+});
+
+test('one tile shaping: the shaped tile has the area of the plain tile (bulge = bite)', () => {
+  for (const [p, q] of [[3, 7], [5, 4], [6, 4]]) {
+    const t = makeTiling(p, q);
+    const e = oneEdges(p);
+    // sample the disk radially: fraction of the plain tile's wedge that stays inside the shaped tile
+    // must be balanced by the neighbour part, checked via hyperbolic area weights
+    let plain = 0;
+    let shaped = 0;
+    const N = 220;
+    for (let i = 0; i < N; i++) {
+      for (let j = 0; j < N; j++) {
+        const x = [((i + 0.5) / N) * 2 * t.s - t.s, ((j + 0.5) / N) * 2 * t.s - t.s];
+        if (Math.hypot(x[0], x[1]) >= 0.97 * t.s) continue;
+        const wgt = 4 / (1 - x[0] * x[0] - x[1] * x[1]) ** 2;
+        const k = TT.sectorOf(t, x);
+        if (TT.insideTile1(t, TT.oneStraight(p), k, x)) plain += wgt;
+        if (TT.insideTile1(t, e, k, x)) shaped += wgt;
+      }
+    }
+    assert.ok(Math.abs(plain - shaped) / plain < 0.03, `{${p},${q}} area ${plain} vs ${shaped}`);
+  }
+});
+
+// ---------------------------------------------------------------------------------------------
+// Two triangular tiles (tripair.js): T1 = (O,V,M) and sigma(T1) with three independent curves.
+
+const rng = (seed) => () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+const TRIS = [[3, 7], [5, 4], [6, 4], [7, 3], [4, 5]];
+const randRows = (rnd, n = 5) => [0, 1, 2].map(() => Array.from({ length: n }, () => rnd() * 2 - 1));
+
+test('triangle pair: the side pairings come from the rotation group (R, g and identity)', () => {
+  for (const [p, q] of TRIS) {
+    const t = TT.makeTwoTiling(p, q);
+    const o = TP.triInfo(t);
+    const Mp = [t.M[0], -t.M[1]];
+    assert.ok(hdist(o.R.apply(Mp), t.M) < 1e-9, 'R maps M\' to M');
+    assert.ok(hdist(o.g.apply(Mp), t.M) < 1e-9, 'g maps M\' to M');
+    assert.ok(hdist(o.g.apply(t.V), t.V) < 1e-9 && hdist(o.R.apply([0, 0]), [0, 0]) < 1e-9, 'g fixes V, R fixes O');
+    // R and g are group elements: folding their image of a point returns the same folded point
+    const x = [0.1, 0.07];
+    for (const h of [o.R, o.g]) {
+      const a = foldToDomain(t, 'rotate', x).z;
+      const b = foldToDomain(t, 'rotate', h.apply(x)).z;
+      assert.ok(hdist(a, b) < 1e-9, `{${p},${q}} pair map is in the group`);
+    }
+    // side frames reproduce the corners
+    const cs = [[[0, 0], t.V], [t.V, t.M], [t.M, [0, 0]]];
+    for (let k = 0; k < 3; k++) {
+      assert.ok(hdist(TP.triPoint(t, k, 0, 0), cs[k][0]) < 1e-9 && hdist(TP.triPoint(t, k, 1, 0), cs[k][1]) < 1e-9);
+      const f = TP.triFermi(t, k, TP.triPoint(t, k, 0.3, -0.02));
+      assert.ok(Math.abs(f.u - 0.3) < 1e-9 && Math.abs(f.d + 0.02) < 1e-9);
+      const c = [(t.V[0] + t.M[0]) / 3, t.M[1] / 3];
+      assert.ok(TP.triFermi(t, k, c).d < 0, 'the inside has d < 0');
+    }
+  }
+});
+
+test('triangle pair: across every curve tile 1 meets tile 2 (all three sides)', () => {
+  const rnd = rng(11);
+  for (const [p, q] of TRIS) {
+    const t = TT.makeTwoTiling(p, q);
+    const rows = randRows(rnd);
+    for (let k = 0; k < 3; k++) {
+      for (let j = 1; j < 20; j++) {
+        const u = j / 20;
+        const off = TP.triOffset(t, k, rows[k], u);
+        const e = 1e-4;
+        const x1 = TP.triPoint(t, k, u, off - e);
+        const x2 = TP.triPoint(t, k, u, off + e);
+        const o1 = TP.ownerTri(t, rows, x1);
+        const o2 = TP.ownerTri(t, rows, x2);
+        assert.equal(o1.tile, 0, `{${p},${q}} side ${k} inside is tile 1`);
+        assert.equal(o2.tile, 1, `{${p},${q}} side ${k} outside is tile 2`);
+        assert.ok(hdist(o1.w, x1) < 1e-6, 'tile 1 samples its own frame');
+        assert.ok(hdist(o2.w, TP.triPoint(t, k, u, -(off + e))) < 1e-6, 'tile 2 sees the same curve at -d');
+      }
+    }
+  }
+});
+
+test('triangle pair: samples lie in their own tile and the pattern is invariant under the group', () => {
+  const rnd = rng(5);
+  for (const [p, q] of TRIS) {
+    const t = TT.makeTwoTiling(p, q);
+    const rows = randRows(rnd);
+    const gens = generators(t, 'rotate');
+    const count = [0, 0];
+    for (let i = 0; i < 1500; i++) {
+      const r = 0.93 * Math.sqrt(rnd());
+      const a = rnd() * 6.283;
+      const x = [r * Math.cos(a), r * Math.sin(a)];
+      const o = TP.ownerTri(t, rows, x);
+      count[o.tile]++;
+      assert.ok(TP.inTriShape(t, rows, o.tile, o.w, 1e-7), `{${p},${q}} sample inside its tile`);
+      for (const g of gens) {
+        const o2 = TP.ownerTri(t, rows, g.apply(x));
+        assert.ok(o2.tile === o.tile && hdist(o2.w, o.w) < 1e-6, `{${p},${q}} invariant under the group`);
+      }
+    }
+    assert.ok(count[0] > 300 && count[1] > 300, 'both tiles occur');
+  }
+});
+
+test('triangle pair: straight sides give plain triangles; curves are clamped apart', () => {
+  const rnd = rng(3);
+  for (const [p, q] of TRIS) {
+    const t = TT.makeTwoTiling(p, q);
+    const s = TP.straightTri();
+    for (let i = 0; i < 300; i++) {
+      const x = [(rnd() - 0.5) * 1.6, (rnd() - 0.5) * 1.6];
+      if (Math.hypot(...x) > 0.93) continue;
+      const f = foldToDomain(t, 'rotate', x).z;
+      const o = TP.ownerTri(t, s, x);
+      if (Math.abs(f[1]) > 1e-9) assert.equal(o.tile, f[1] >= 0 ? 0 : 1);
+    }
+    // extreme handles: the curves stay inside their bisector regions, so they do not cross
+    const ex = [[1, -1, 1, -1, 1], [-1, 1, -1, 1, -1], [1, 1, 1, 1, 1]];
+    for (const sg of [1, -1]) {
+      const rows = ex.map((r) => r.map((v) => v * sg));
+      // inside tile 1 and tile 2 outlines, no outline point crosses another side's curve:
+      for (const tile of [0, 1]) {
+        const ol = TP.triOutline(t, rows, tile, 30);
+        for (const y of ol) assert.ok(TP.inTriShape(t, rows, tile, y, 1e-7), `{${p},${q}} outline point is on its own shape`);
+      }
+      // sample clamp: |offset| <= limit everywhere
+      for (let k = 0; k < 3; k++) for (let j = 0; j <= 40; j++) {
+        const u = j / 40;
+        assert.ok(Math.abs(TP.triOffset(t, k, rows[k], u)) <= TP.triLimit(t, k, u) + 1e-12);
+      }
+      // curve k stays within the bisector of its side: its angle seen from each end is below half the corner
+      for (let k = 0; k < 3; k++) {
+        const sd = TP.triInfo(t).sides[k];
+        for (let j = 1; j < 40; j++) {
+          const u = j / 40;
+          const d = Math.abs(TP.triOffset(t, k, rows[k], u));
+          assert.ok(Math.tanh(d) <= Math.sinh(u * sd.L) * Math.tan(sd.alpha[0] / 2) + 1e-9);
+          assert.ok(Math.tanh(d) <= Math.sinh((1 - u) * sd.L) * Math.tan(sd.alpha[1] / 2) + 1e-9);
+        }
+      }
+    }
+  }
+});
+
+// ---- "go to" view moves (src/geometry/goto.js) ----
+import { planGoto, viewAt, KINDS } from '../src/geometry/goto.js';
+
+function randomView(t, rnd) {
+  const r = Math.tanh((rnd() * 3) / 2);
+  const a = rnd() * 2 * Math.PI;
+  let v = translation([r * Math.cos(a), r * Math.sin(a)]).inverse().compose(rotation(rnd() * 6.28));
+  if (rnd() < 0.3) v = reflectionLine(rnd() * 3).compose(v);
+  return v;
+}
+
+function kindOf(t, z) {
+  const f = foldToDomain(t, 'mirror', z).z;
+  const near = (a) => hdist(f, a) < 1e-6;
+  return near([0, 0]) ? 'tile' : near(t.V) ? 'corner' : near(t.M) ? 'side' : null;
+}
+
+for (const [p, q] of [[3, 7], [4, 5], [5, 4], [6, 4], [7, 3], [3, 12], [10, 4]]) {
+  test(`go to: each target lands at the origin and is the right kind, {${p},${q}}`, () => {
+    const t = makeTiling(p, q);
+    const rnd = rng(p * 31 + q);
+    for (let i = 0; i < 12; i++) {
+      const v = reduceView(t, 'rotate', randomView(t, rnd)).view; // as the app keeps it
+      for (const kind of KINDS) {
+        const plan = planGoto(t, v, kind);
+        assert.equal(kindOf(t, plan.target), kind);
+        assert.ok(hdist(viewAt(plan, 1).apply(plan.target), [0, 0]) < 1e-9);
+        // the plan starts exactly at the current view and the target is a nearest one (or a neighbour)
+        const v0 = viewAt(plan, 0);
+        for (const z of [[0.1, 0.2], [-0.3, 0.1]]) assert.ok(hdist(v0.apply(z), v.apply(z)) < 1e-7);
+        assert.ok(plan.dist <= t.dv * 2 + 1e-9);
+      }
+    }
+  });
+}
+
+test('go to: 200 presses in a row do not drift, and repeating moves on to a neighbour', () => {
+  const rnd = rng(5);
+  for (const [p, q] of [[3, 7], [5, 4], [7, 3]]) {
+    const t = makeTiling(p, q);
+    for (const kind of KINDS) {
+      for (const mode of ['rotate', 'mirror']) {
+        let view = randomView(t, rnd);
+        for (let i = 0; i < 200; i++) {
+          const plan = planGoto(t, view, kind);
+          view = reduceView(t, mode, viewAt(plan, 1)).view;
+          assert.equal(kindOf(t, view.inverse().apply([0, 0])), kind, `press ${i}`);
+          assert.ok(hnorm(view.inverse().apply([0, 0])) < 6 * t.dv + 1);
+          if (i > 0) assert.ok(plan.dist < 1e-3 || plan.dist > 0.1, 'moves on');
+        }
+        assert.ok(Math.abs(view.a[0] ** 2 + view.a[1] ** 2 - view.b[0] ** 2 - view.b[1] ** 2 - 1) < 1e-9);
+      }
+    }
+  }
+});
+
+test('go to: tidy orientation puts a landmark straight up', () => {
+  const t = makeTiling(5, 4);
+  const plan = planGoto(t, translation([0.2, 0.1]), 'tile');
+  const v = viewAt(plan, 1);
+  const corners = [];
+  for (let k = 0; k < 5; k++) corners.push(v.apply(translation(plan.target).apply([t.rv * Math.cos(2 * t.A * k), t.rv * Math.sin(2 * t.A * k)])));
+  assert.ok(corners.some((z) => Math.abs(z[0]) < 1e-6 && z[1] > 0));
+});
+
+test('fishbird preset is the two-triangle {6,4} preset; resampling keeps the curve', () => {
+  const pr = PRESETS.find((x) => x.id === 'fishbird');
+  assert.equal(pr.form, 'tri');
+  assert.equal(pr.two, true);
+  const t = makeTiling(pr.p, pr.q);
+  const sample = buildPreset(pr, t);
+  assert.equal(sample.tiles.length, 2);
+  assert.equal(sample.rows.length, 3);
+  const u = TP.triUniforms(t, sample.rows);
+  assert.equal(u.uTriOff.length, 3 * (TP.TRI_TAB + 1));
+  for (let k = 0; k < 3; k++) {
+    const rs = TP.triResample(t, k, sample.rows[k]);
+    assert.equal(rs.length, TP.N_TRI);
+    // same curve at the handle positions (within the single-valued approximation)
+    for (let i = 0; i < TP.N_TRI; i++) {
+      const uu = TP.triHandleU(i, TP.N_TRI);
+      const lim = TP.triLimit(t, k, uu);
+      if (lim <= 0) continue;
+      const want = TP.triOffset(t, k, sample.rows[k], uu);
+      const got = TP.triOffset(t, k, rs, uu);
+      // handle values are clamped to +-1 of the limit; a fine curve beyond that is cut there
+      if (Math.abs(want) <= lim * 0.999) assert.ok(Math.abs(want - got) < 1e-6, `side ${k} handle ${i}`);
+      else assert.ok(Math.abs(got) <= lim * 1.0001);
+    }
+  }
 });

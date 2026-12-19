@@ -8,6 +8,9 @@
 //   'rotate' group pq2  (orientation preserving), domain = kite T + mirror(T)
 //   'mirror' group *pq2 (all reflections of the triangle), domain = T
 //   'tile'   reflections in the sides of the p-gon only (q even), domain = p-gon
+//   'two'    the orientation preserving half of 'tile' (q even): tiles alternate like a chessboard,
+//            domain = p-gon + its mirror image across side 0. Handled by the two-tile code
+//            (twotile.js); here it only provides the group, the fold and the view reduction.
 
 import {
   Iso, cexp, hdist, hnorm, reflectionLine, reflectionGeodesic, rotation, rotationAbout,
@@ -15,10 +18,12 @@ import {
 } from './hyperbolic.js';
 
 export const MODES = ['rotate', 'mirror', 'tile'];
+export const TWO = 'two';
 
 export const isHyperbolic = (p, q) => Number.isInteger(p) && Number.isInteger(q) && p >= 3 && q >= 3 && (p - 2) * (q - 2) > 4;
 
 export function isModeValid(mode, p, q) {
+  if (mode === TWO) return q % 2 === 0;
   if (!MODES.includes(mode)) return false;
   if (mode === 'tile') return q % 2 === 0;
   return true;
@@ -62,6 +67,7 @@ export function generators(t, mode) {
   if (mode === 'mirror') return [t.reflOV, t.reflOM, t.reflVM];
   if (mode === 'rotate') return [rotation(2 * t.A), rotationAbout(t.M, Math.PI)];
   if (mode === 'tile') return t.sideRefl.slice();
+  if (mode === TWO) return t.sideRefl.slice(1).map((r) => t.sideRefl[0].compose(r));
   throw new Error('unknown mode ' + mode);
 }
 
@@ -70,12 +76,13 @@ const TOL = 1 - 1e-12;
 /**
  * Fold z into the fundamental domain of the group.
  * Returns {z, g, ok}: g is a group element with g(z0) = z.
- * (rotate: z lies in the kite T + mirror(T); mirror: in T; tile: in the p-gon.)
+ * (rotate: z lies in the kite T + mirror(T); mirror: in T; tile: in the p-gon; two: g is
+ * orientation preserving and z lies in the p-gon or in its mirror image across side 0.)
  */
 export function foldToDomain(t, mode, z0, maxIter = 600) {
   let z = [z0[0], z0[1]];
   let g = Iso.identity();
-  if (mode === 'tile') {
+  if (mode === 'tile' || mode === TWO) {
     for (let it = 0; it < maxIter; it++) {
       let changed = false;
       for (let k = 0; k < t.p; k++) {
@@ -90,7 +97,14 @@ export function foldToDomain(t, mode, z0, maxIter = 600) {
           changed = true;
         }
       }
-      if (!changed) return { z, g, ok: true };
+      if (!changed) {
+        if (mode === TWO && g.flip) {
+          // keep only orientation preserving elements: land in the p-gon or its mirror image across side 0
+          const r = t.sideRefl[0];
+          return { z: r.apply(z), g: r.compose(g), ok: true };
+        }
+        return { z, g, ok: true };
+      }
     }
     return { z, g, ok: false };
   }
@@ -171,7 +185,7 @@ export function tilePolygon(t, n = 16) {
 export function domainOutline(t, mode, n = 16) {
   const O = [0, 0];
   const Vm = [t.V[0], -0];
-  if (mode === 'tile') return tilePolygon(t, n);
+  if (mode === 'tile' || mode === TWO) return tilePolygon(t, n);
   const Mp = [t.M[0], -t.M[1]];
   if (mode === 'mirror') {
     return [O, ...geodesicSample(O, t.M, 2).slice(1, -1), t.M, ...geodesicSample(t.M, Vm, n).slice(1, -1), Vm];

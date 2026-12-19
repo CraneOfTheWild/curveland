@@ -1,35 +1,85 @@
-import { Iso, dragIso, walkIso, triangleInfo, geodesicCircle, cabs, hdist } from './geometry/hyperbolic.js';
+import { Iso, rotation, dragIso, walkIso, triangleInfo, geodesicCircle, cabs, hdist } from './geometry/hyperbolic.js';
 import { Frame } from './geometry/frame.js';
-import { makeTiling, isHyperbolic, isModeValid, reduceView, MODES } from './geometry/tiling.js';
+import { makeTiling, isHyperbolic, isModeValid, reduceView, MODES, TWO } from './geometry/tiling.js';
+import { makeTwoTiling, edgeCurve, reflect, straightEdges, oneStraight, setOneEdge, cloneEdges, edgesStraight, paintMask, N_HANDLES, N_ONE, editorSide, editorHandle, handlePosition, handleValueAt } from './geometry/twotile.js';
 import { HyperRenderer, webgl2Available } from './render.js';
 import { paintElements, paintSegments, paintAll, reachTile } from './painter.js';
 import { PRESETS, buildPreset } from './samples.js';
 import { STRINGS, NAMES, detectLang } from './i18n.js';
 import { initSpaces, setSpacesLang } from './spaces.js';
-import { toTileCoords, drawGuides } from './editor.js';
+import { toTileCoords, drawGuides, drawGuidesTwo, drawGuidesTri, NS } from './editor.js';
+import { planGoto, viewAt } from './geometry/goto.js';
+import { N_TRI, straightTri, cloneTri, triStraight, triOffset, triLimit, triPoint, triCurve, triHandleU, triHandleValueAt, triUniforms, triResample } from './geometry/tripair.js';
 
 const $ = (id) => document.getElementById(id);
 const N_TILE = 1024;
 const DISK_FRAC = 0.965;
 const SWATCHES = ['#ff7a59', '#f6c453', '#2fb8a8', '#3b82f6', '#9b5de5', '#f15bb5', '#ffffff', '#1d2036'];
 
+const TILE_BG = ['#ffd9a8', '#bfe3f2'];
+const blankArt = (bg) => ({ strokes: [], image: null, bg });
+const IDENT = [Iso.identity()];
+
+// The art of the one-tile pattern (state.one) and of the two tiles (state.tiles) are kept apart,
+// so switching between the layouts never loses work.
 const state = {
   lang: 'en',
   p: 7, q: 3, mode: 'rotate',
-  bg: '#14313b',
-  strokes: [],
-  image: null,
+  two: false, oneBack: null,
+  form: 'poly', // the two-tile form: 'poly' (chessboard polygons, even q) or 'tri' (two triangles, any q)
+  one: blankArt('#14313b'),
+  polyTiles: [blankArt(TILE_BG[0]), blankArt(TILE_BG[1])],
+  triTiles: [blankArt(TILE_BG[0]), blankArt(TILE_BG[1])],
+  triRows: straightTri(), // the three curves of the triangle form (one row per side)
+  edgeSets: {}, // shaped edges of the two tiles per p, so they survive a change of p and back
+  oneSets: {}, // shaped sides of the one tile (rotate mode) per p; every side carries the same curve
+  step: 'draw', // 'shape' or 'draw'
+  imgTile: 0,
   tool: 'pen', color: '#ff7a59', width: 14,
   view: Iso.identity(),
   tri: [], placing: false,
   edges: false,
   preset: 'sunflower',
 };
+// The edges that are being shaped: the shared edges of two tiles, or the sides of the one tile.
+// The art of the two tiles of the form that is shown.
+Object.defineProperty(state, 'tiles', { get() { return this.form === 'tri' ? this.triTiles : this.polyTiles; } });
+Object.defineProperty(state, 'edges2', {
+  get() {
+    if (this.two && this.form === 'tri') return this.triRows;
+    if (this.two) return this.edgeSets[this.p] || (this.edgeSets[this.p] = straightEdges(this.p));
+    return this.oneSets[this.p] || (this.oneSets[this.p] = oneStraight(this.p));
+  },
+  set(v) {
+    if (this.two && this.form === 'tri') this.triRows = v;
+    else (this.two ? this.edgeSets : this.oneSets)[this.p] = v;
+  },
+});
+// Shaping works with two tiles and with one tile in rotate mode (mirror and tile mode sides lie on mirrors).
+const canShape = () => state.two || state.mode === 'rotate';
+// One tile with a curved side: the art is then only invariant under the p rotations about the centre.
+const shapedOne = () => !state.two && state.mode === 'rotate' && !edgesStraight(state.edges2);
+// Triangle form: two tiles that are the halves of the rotate-mode kite; needs no mask (the shader works it out).
+const tri = () => state.two && state.form === 'tri';
+const needsEven = () => state.two && state.form === 'poly';
+const usesMask = () => (state.two && !tri()) || shapedOne();
+const renderShape = () => (tri() ? 'tri' : shapedOne());
+const edgesAreStraight = () => (tri() ? triStraight(state.triRows) : edgesStraight(state.edges2));
+const cloneE = (e) => e.map((r) => r.slice());
+const TRI_COLORS_SIDES = ['#ff7a59', '#2fb8a8', '#f6c453'];
+let renderShaped = false;
+const cloneSets = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, cloneEdges(v)]));
+const art = (i = 0) => (state.two ? state.tiles[i] : state.one);
+const nTiles = () => (state.two ? 2 : 1);
+const effMode = () => (state.two ? TWO : state.mode);
+const rotateLike = () => (tri() ? 'rotate' : effMode());
 let t = makeTiling(7, 3);
 let elements = [];
 let renderer = null;
-let strokeCanvas = null;
-let strokeCtx = null;
+let strokeCanvases = [];
+let strokeCtxs = [];
+let maskCanvas = null;
+let maskCtx = null;
 const history = [];
 let batchCounter = 0;
 let glOk = true;
@@ -55,14 +105,18 @@ function applyLang() {
   document.documentElement.lang = state.lang;
   document.title = L.docTitle;
   setText('appName', NAMES[state.lang]);
-  setText('tagline', L.tagline);
+  setText('tagline', state.two ? L.taglineTwo : L.tagline);
   setText('explainLink', L.explain);
   setText('langLabel', L.langLabel);
   document.querySelectorAll('.lang button').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.lang === state.lang)));
   $('disk').setAttribute('aria-label', L.stageLabel);
   setText('walkHint', L.walkHint);
   setText('backBtn', L.backToStart);
-  setText('edgesLbl', L.showEdges);
+  setText('goTitle', L.goTitle);
+  setText('goTile', L.goTile);
+  setText('goCorner', L.goCorner);
+  setText('goSide', L.goSide);
+  setText('edgesLbl', L.showFigure(state.p, tri()));
   setText('exportSummary', L.exportTitle);
   setText('exportSizeLbl', L.exportSize);
   setText('exportBtn', L.exportBtn);
@@ -70,8 +124,6 @@ function applyLang() {
   setText('tab-tiles', L.tabTiles);
   setText('tab-measure', L.tabMeasure);
   $('noGl').textContent = L.noWebgl;
-  $('editorCanvas').setAttribute('aria-label', L.editorLabel);
-  setText('editorHint', L.editorHint);
   const names = { pen: L.toolPen, eraser: L.toolEraser, image: L.toolImage };
   document.querySelectorAll('.tool[data-tool]').forEach((b) => { b.querySelector('span').textContent = names[b.dataset.tool]; });
   $('undoBtn').querySelector('span').textContent = L.undo;
@@ -129,6 +181,8 @@ function applyLang() {
   }
   buildPresets();
   syncTilingUi();
+  syncLayoutUi();
+  buildHandles();
   syncTriangleUi();
   document.querySelector('a.skip').textContent = state.lang === 'nl' ? 'Naar de bediening' : 'Skip to controls';
   if (!glOk) disableControls();
@@ -162,9 +216,14 @@ function flash(text) {
 // ---------------------------------------------------------------- rendering schedule
 let rafId = 0;
 let hqTimer = 0;
-let dirtyEditor = true;
+const dirtyEd = [true, true]; // the editor picture of tile i must be read back from the renderer
 let fastNext = false;
 let hqForced = false; // a full-quality frame was asked for: a fast request in the same frame must not downgrade it
+
+const markEditors = () => { dirtyEd[0] = true; dirtyEd[1] = true; };
+const edCanvas = (i) => $(i ? 'editorCanvas2' : 'editorCanvas');
+const edOverlay = (i) => $(i ? 'editorOverlay2' : 'editorOverlay');
+const edBox = (i) => $(i ? 'editor2' : 'editor');
 
 function requestFrame(fast = false) {
   if (fast) {
@@ -187,12 +246,12 @@ function frame() {
   fastNext = false;
   hqForced = false;
   try {
-    renderer.draw(state.view, { ss, diskFrac: DISK_FRAC, edges: state.edges });
-    if (dirtyEditor) {
-      dirtyEditor = false;
-      renderer.readTile(editorBuf);
-      const ctx = $('editorCanvas').getContext('2d');
-      ctx.putImageData(new ImageData(editorBuf, N_TILE, N_TILE), 0, 0);
+    renderer.draw(state.view, { ss, diskFrac: DISK_FRAC, edges: state.step === 'shape' && canShape(), figure: state.edges });
+    for (let i = 0; i < nTiles(); i++) {
+      if (!dirtyEd[i]) continue;
+      dirtyEd[i] = false;
+      renderer.readTile(editorBuf, i);
+      edCanvas(i).getContext('2d').putImageData(new ImageData(editorBuf, N_TILE, N_TILE), 0, 0);
     }
   } catch (e) {
     console.error(e);
@@ -200,45 +259,161 @@ function frame() {
   updateOverlay();
 }
 
-function tileChanged(fast = true) {
-  dirtyEditor = true;
-  renderer.touchStrokes();
+function tileChanged(i = 0, fast = true) {
+  dirtyEd[i] = true;
+  renderer.touchStrokes(i);
   requestFrame(fast);
 }
 
 // ---------------------------------------------------------------- tiling / group
-function repaintStrokes() {
-  paintAll(strokeCtx, N_TILE, t, elements, state.strokes);
-  renderer.touchStrokes();
+// Strokes of a one-tile pattern are painted under the group; in two-tile mode every stroke is
+// painted once, directly, in its own tile.
+function paintStroke(i, st, from, to) {
+  if (state.two) paintSegments(strokeCtxs[i], N_TILE, t, IDENT, st, from, to, false);
+  else paintSegments(strokeCtxs[0], N_TILE, t, elements, st, from, to);
 }
 
-function placementOf() {
-  const im = state.image;
+function repaintStrokes(only) {
+  for (let i = 0; i < nTiles(); i++) {
+    if (only !== undefined && only !== i) continue;
+    if (state.two) {
+      const ctx = strokeCtxs[i];
+      ctx.clearRect(0, 0, N_TILE, N_TILE);
+      for (const st of art(i).strokes) paintSegments(ctx, N_TILE, t, IDENT, st, 0, st.pts.length - 1, false);
+    } else {
+      paintAll(strokeCtxs[0], N_TILE, t, elements, art(0).strokes);
+    }
+    renderer.touchStrokes(i);
+  }
+}
+
+function placementOf(i = 0) {
+  const im = art(i).image;
   return im ? { cx: im.cx, cy: im.cy, angle: im.angle, width: im.width } : { cx: 0, cy: 0, angle: 0, width: 1 };
 }
 
-function applyTiling({ resetView = true } = {}) {
-  if (!isModeValid(state.mode, state.p, state.q)) state.mode = 'rotate';
-  t = makeTiling(state.p, state.q);
-  elements = paintElements(t, state.mode);
-  renderer.setTiling(t, state.mode);
+function rebuildMask() {
+  paintMask(maskCtx, N_TILE, t, state.edges2);
+  renderer.setMask(maskCanvas);
+}
+
+// Group elements that paint a stroke: the whole group, or (one tile, shaped sides) only the p rotations
+// about the centre, so the art of the shaped tile is not also copied by the half turns.
+function paintingElements() {
+  if (state.two) return [];
+  if (shapedOne()) return Array.from({ length: t.p }, (_, j) => rotation(2 * t.A * j));
+  return paintElements(t, state.mode);
+}
+
+// When the first side gets a curve (or the last one is made straight again) the stroke canvases change
+// meaning: repaint them and tell the renderer.
+function syncShaped() {
+  if (tri()) return;
+  const sh = shapedOne();
+  if (sh === renderShaped) return;
+  renderShaped = sh;
+  elements = paintingElements();
+  renderer.setTiling(t, effMode(), sh);
   repaintStrokes();
-  if (resetView) { state.view = Iso.identity(); tf.reset(); }
+}
+
+// Hand everything the renderer needs for the current layout to it (also after a lost context).
+function syncRenderer() {
+  renderShaped = shapedOne();
+  renderer.setTiling(t, effMode(), renderShape());
+  if (tri()) renderer.setTri(triUniforms(t, state.triRows));
+  for (let i = 0; i < nTiles(); i++) {
+    const a = art(i);
+    renderer.setBackground(a.bg, i);
+    renderer.setStrokes(strokeCanvases[i], i);
+    renderer.setImage(a.image ? a.image.canvas : null, i);
+    renderer.setPlacement(placementOf(i), i);
+  }
+  if (usesMask()) rebuildMask();
+}
+
+// Anything that rebuilds the editors (undo, layout, p/q) ends a drag that is still going on.
+function endDrags() {
+  editorPointer = null;
+  drawing = null;
+  imgDrag = null;
+  shapeDrag = null;
+}
+
+function applyTiling({ resetView = true } = {}) {
+  endDrags();
+  if (needsEven()) {
+    if (!isModeValid(TWO, state.p, state.q)) state.q = evenQ(state.p, state.q);
+  } else if (!state.two && !isModeValid(state.mode, state.p, state.q)) state.mode = 'rotate';
+  t = needsEven() ? makeTwoTiling(state.p, state.q) : makeTiling(state.p, state.q);
+  elements = paintingElements();
+  syncRenderer();
+  repaintStrokes();
+  if (resetView) { cancelGo(); state.view = Iso.identity(); tf.reset(); }
   else reduceNow();
-  drawEditorGuides();
   syncTilingUi();
+  syncLayoutUi();
+  buildHandles();
+  drawEditorGuides();
   syncTriangleUi();
-  dirtyEditor = true;
+  markEditors();
   requestFrame(false);
 }
 
 function drawEditorGuides() {
-  const im = state.image ? { ...state.image, aspect: state.image.canvas.height / state.image.canvas.width } : null;
-  drawGuides($('editorOverlay'), t, state.mode, im, state.tool === 'image');
+  for (let i = 0; i < nTiles(); i++) {
+    const a = art(i);
+    const im = a.image ? { ...a.image, aspect: a.image.canvas.height / a.image.canvas.width } : null;
+    const frame = state.tool === 'image' && state.imgTile === i;
+    if (tri()) {
+      const sign = i === 0 ? 1 : -1;
+      const sides = [0, 1, 2].map((k) => triCurve(t, state.triRows, k, 32, sign));
+      drawGuidesTri(edOverlay(i), t, sides, TRI_COLORS_SIDES, im, frame);
+    } else if (state.two || (state.mode === 'rotate' && (shapedOne() || state.step === 'shape'))) drawGuidesTwo(edOverlay(i), t, state.edges2, i, im, frame);
+    else drawGuides(edOverlay(i), t, state.mode, im, frame);
+  }
+  zoomEditors();
+  positionHandles();
+}
+
+// The triangle form fills only a part of the tile square: show that part large. The canvas and both
+// svg layers are enlarged and shifted inside the (clipping) editor box; coordinates stay the same.
+function triWindow() {
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (let k = 0; k < 3; k++) {
+    for (let j = 0; j <= 24; j++) {
+      const u = j / 24;
+      const lim = triLimit(t, k, u);
+      for (const d of [-lim, 0, lim]) {
+        const q = triPoint(t, k, u, d);
+        x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]);
+        y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]);
+      }
+    }
+  }
+  let h = Math.min(1, Math.max(x1 - x0, y1 - y0) / (2 * t.s) * 1.08 + 0.02);
+  const cx = Math.max(-1 + h, Math.min(1 - h, (x0 + x1) / (2 * t.s)));
+  const cy = Math.max(-1 + h, Math.min(1 - h, (y0 + y1) / (2 * t.s)));
+  return { h, cx, cy };
+}
+
+function zoomEditors() {
+  const w = tri() ? triWindow() : null;
+  for (let i = 0; i < 2; i++) {
+    const els = [edCanvas(i), edOverlay(i), $('handles' + i)];
+    for (const el of els) {
+      if (!w) { el.style.cssText = ''; continue; }
+      const size = 100 / w.h;
+      el.style.inset = 'auto';
+      el.style.width = el.style.height = size.toFixed(3) + '%';
+      el.style.left = (50 - ((w.cx + 1) / 2) * size).toFixed(3) + '%';
+      el.style.top = (50 - ((1 - w.cy) / 2) * size).toFixed(3) + '%';
+    }
+  }
 }
 
 function reduceNow() {
-  const r = reduceView(t, state.mode, state.view);
+  const r = reduceView(t, rotateLike(), state.view);
   if (r.view !== state.view) {
     state.view = r.view;
     tf.push(r.g);
@@ -250,21 +425,90 @@ function minOther(x) {
   return 10;
 }
 
+// Nearest even q (two-tile mode needs an even number of tiles around a corner), the lower one on a tie.
+function evenQ(p, q) {
+  const c = [4, 6, 8, 10].filter((x) => isHyperbolic(p, x));
+  c.sort((a, b) => Math.abs(a - q) - Math.abs(b - q) || a - b);
+  return c.length ? c[0] : 4;
+}
+
 function setPQ(p, q, which) {
   if (!isHyperbolic(p, q)) {
     if (which === 'p') { q = minOther(p); flash(T().flashQ(q)); }
     else { p = minOther(q); flash(T().flashP(p)); }
   }
+  if (needsEven() && q % 2) {
+    const q2 = evenQ(p, q);
+    flash(T().twoQOnlyEven(q2));
+    q = q2;
+  }
+  const before = snapshot();
+  const same = p === state.p && q === state.q;
   state.p = p;
   state.q = q;
   state.preset = null;
+  if (!same) history.push(() => restore(before));
   applyTiling();
 }
 
 function setMode(m) {
   if (!isModeValid(m, state.p, state.q)) return;
+  if (m === state.mode) return;
+  const before = snapshot();
   state.mode = m;
   state.preset = null;
+  history.push(() => restore(before));
+  applyTiling({ resetView: false });
+}
+
+// One tile <-> two tiles. Nothing is lost: the art of both layouts is kept apart, and the change
+// goes into the undo history.
+function setLayout(two, { record = true } = {}) {
+  if (two === state.two) return;
+  const before = snapshot();
+  state.preset = null;
+  if (two) {
+    state.two = true;
+    state.oneBack = null;
+    if (state.tiles.every((a) => !a.strokes.length && !a.image)) state.step = 'shape'; // blank start
+    if (needsEven() && state.q % 2) {
+      const q2 = evenQ(state.p, state.q);
+      flash(T().twoOddQ(state.q, q2));
+      state.oneBack = { from: [state.p, state.q], to: [state.p, q2] };
+      state.q = q2;
+    }
+  } else {
+    state.two = false;
+    const b = state.oneBack;
+    state.oneBack = null;
+    if (b && state.p === b.to[0] && state.q === b.to[1] && isModeValid(state.mode, b.from[0], b.from[1])) {
+      state.q = b.from[1];
+      flash(T().twoQBack(state.q));
+    }
+  }
+  if (record) history.push(() => restore(before));
+  applyTiling();
+}
+
+// Triangle <-> polygon form of the two tiles. The art of both forms is kept apart; the polygon form
+// needs an even q.
+function setForm(f, { record = true } = {}) {
+  if (f === state.form) return;
+  const before = snapshot();
+  state.form = f;
+  state.preset = null;
+  if (needsEven() && state.q % 2) {
+    const q2 = evenQ(state.p, state.q);
+    flash(T().twoOddQ(state.q, q2));
+    state.oneBack = { from: [state.p, state.q], to: [state.p, q2] };
+    state.q = q2;
+  } else if (tri() && state.oneBack && state.p === state.oneBack.to[0] && state.q === state.oneBack.to[1]) {
+    state.q = state.oneBack.from[1]; // the odd q the polygon form took away comes back
+    state.oneBack = null;
+    flash(T().twoQBack(state.q));
+  }
+  if (state.tiles.every((a) => !a.strokes.length && !a.image)) state.step = 'shape'; // blank start
+  if (record) history.push(() => restore(before));
   applyTiling({ resetView: false });
 }
 
@@ -277,7 +521,10 @@ function syncTilingUi() {
   }
   pSel.value = String(state.p);
   qSel.value = String(state.q);
+  for (const o of qSel.options) o.disabled = needsEven() && Number(o.value) % 2 === 1;
   setText('tilingInfo', L.tilingInfo(state.p, state.q));
+  setText('edgesLbl', L.showFigure(state.p, tri()));
+  setText('tilingNote', L.tilingNote + (needsEven() ? ' ' + L.twoQNote : ''));
   const names = [[L.modeRotate, L.modeRotateDesc], [L.modeMirror, L.modeMirrorDesc], [L.modeTile, L.modeTileDesc]];
   document.querySelectorAll('.mode').forEach((el, i) => {
     const m = MODES[i];
@@ -289,6 +536,46 @@ function syncTilingUi() {
     el.querySelector('.md').textContent = ok ? names[i][1] : L.modeTileOdd;
   });
   document.querySelectorAll('.preset').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.id === state.preset)));
+}
+
+// Everything in the Draw and Pattern tabs that depends on one tile / two tiles.
+function syncLayoutUi() {
+  const L = T();
+  const two = state.two;
+  document.body.classList.toggle('two', two);
+  setText('tagline', two ? L.taglineTwo : L.tagline);
+  setText('layoutLbl', L.layoutTitle);
+  setText('layoutOneLbl', L.layoutOne);
+  setText('layoutTwoLbl', L.layoutTwo);
+  setText('layoutDesc', two ? L.layoutTwoDesc : L.layoutOneDesc);
+  document.querySelectorAll('input[name=layout]').forEach((r) => { r.checked = (r.value === 'two') === two; });
+  $('formPick').hidden = !two;
+  setText('formLbl', L.formLbl);
+  setText('formTriLbl', L.formTri);
+  setText('formPolyLbl', L.formPoly);
+  setText('formDesc', tri() ? L.formDescTri : L.formDescPoly);
+  document.querySelectorAll('input[name=form]').forEach((r) => { r.checked = r.value === state.form; });
+  $('card1').hidden = !two;
+  for (let i = 0; i < 2; i++) {
+    $('cardLbl' + i).hidden = !two;
+    setText('cardLbl' + i, L.tileName(i + 1));
+    $('tileCtl' + i).hidden = !two;
+    setText('tileBgLbl' + i, L.tileBg(i + 1));
+    $('bgInput' + i).setAttribute('aria-label', L.tileBg(i + 1));
+    $('bgInput' + i).value = state.tiles[i].bg;
+    setText('tileUp' + i, L.tileUpload(i + 1));
+    setText('tileRm' + i, L.tileRemove(i + 1));
+    edCanvas(i).setAttribute('aria-label', two ? L.editorLabelTwo(i + 1) : L.editorLabel);
+  }
+  $('bgInput').value = state.one.bg;
+  $('bgField').hidden = two;
+  $('uploadBtn').hidden = two;
+  syncStepUi();
+  setText('editorHint', tri() ? L.editorHintTri : two ? L.editorHintTwo : L.editorHint);
+  $('modes').hidden = two;
+  $('twoSymNote').hidden = !two;
+  setText('twoSymNote', L.twoSymNote);
+  syncImageUi();
 }
 
 function buildPresets() {
@@ -307,33 +594,60 @@ function buildPresets() {
   }
 }
 
+const copyArt = (a) => ({ strokes: a.strokes.slice(), image: a.image && { ...a.image }, bg: a.bg });
+const putArt = (a, c) => { a.strokes = c.strokes.slice(); a.image = c.image && { ...c.image }; a.bg = c.bg; };
+
 function snapshot() {
-  return { strokes: state.strokes, image: state.image, bg: state.bg, p: state.p, q: state.q, mode: state.mode, preset: state.preset };
+  return {
+    two: state.two, form: state.form, triRows: cloneTri(state.triRows),
+    p: state.p, q: state.q, mode: state.mode, preset: state.preset,
+    oneBack: state.oneBack && { from: state.oneBack.from.slice(), to: state.oneBack.to.slice() },
+    edgeSets: cloneSets(state.edgeSets),
+    oneSets: cloneSets(state.oneSets),
+    arts: [copyArt(state.one), ...state.polyTiles.map(copyArt), ...state.triTiles.map(copyArt)],
+  };
 }
 
 function restore(sn) {
-  state.strokes = sn.strokes;
-  state.image = sn.image;
-  state.bg = sn.bg;
+  state.two = sn.two;
+  state.form = sn.form;
+  state.triRows = cloneTri(sn.triRows);
   state.p = sn.p; state.q = sn.q; state.mode = sn.mode; state.preset = sn.preset;
-  $('bgInput').value = sn.bg;
-  renderer.setBackground(sn.bg);
-  syncImage();
+  state.oneBack = sn.oneBack && { from: sn.oneBack.from.slice(), to: sn.oneBack.to.slice() };
+  state.edgeSets = cloneSets(sn.edgeSets);
+  state.oneSets = cloneSets(sn.oneSets);
+  putArt(state.one, sn.arts[0]);
+  putArt(state.polyTiles[0], sn.arts[1]);
+  putArt(state.polyTiles[1], sn.arts[2]);
+  putArt(state.triTiles[0], sn.arts[3]);
+  putArt(state.triTiles[1], sn.arts[4]);
   applyTiling();
 }
 
 function loadPreset(pr, record = true) {
   const before = snapshot();
-  state.p = pr.p; state.q = pr.q; state.mode = pr.mode; state.preset = pr.id;
-  const tt = makeTiling(pr.p, pr.q);
-  const sample = buildPreset(pr, tt);
-  state.strokes = sample.strokes.map((s) => ({ ...s }));
-  state.bg = sample.bg;
-  $('bgInput').value = sample.bg;
-  state.image = null;
-  syncImage();
+  state.p = pr.p; state.q = pr.q; state.preset = pr.id; state.oneBack = null;
+  if (pr.two && pr.form === 'tri') {
+    state.two = true;
+    state.form = 'tri';
+    const sample = buildPreset(pr, makeTiling(pr.p, pr.q));
+    sample.tiles.forEach((tl, i) => putArt(state.triTiles[i], { strokes: tl.strokes.map((s) => ({ ...s })), image: null, bg: tl.bg }));
+    state.triRows = cloneE(sample.rows);
+  } else if (pr.two) {
+    state.two = true;
+    state.form = 'poly';
+    const sample = buildPreset(pr, makeTwoTiling(pr.p, pr.q));
+    sample.tiles.forEach((tl, i) => putArt(state.tiles[i], { strokes: tl.strokes.map((s) => ({ ...s })), image: null, bg: tl.bg }));
+    state.edges2 = cloneEdges(sample.edges);
+  } else {
+    state.two = false;
+    state.mode = pr.mode;
+    state.oneSets[pr.p] = oneStraight(pr.p); // presets are drawn for straight sides
+    const sample = buildPreset(pr, makeTiling(pr.p, pr.q));
+    putArt(state.one, { strokes: sample.strokes.map((s) => ({ ...s })), image: null, bg: sample.bg });
+  }
+  state.step = 'draw'; // a preset comes with a picture
   if (record) history.push(() => restore(before));
-  renderer.setBackground(state.bg);
   applyTiling();
 }
 
@@ -344,29 +658,65 @@ let imgDrag = null;
 function setTool(tool) {
   state.tool = tool;
   document.querySelectorAll('.tool[data-tool]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.tool === tool)));
-  $('editor').classList.toggle('move', tool === 'image');
+  for (let i = 0; i < 2; i++) {
+    edBox(i).classList.toggle('move', tool === 'image');
+  }
   drawEditorGuides();
+}
+
+// The two steps above the drawing surface: 1 Shape (drag the sides of the tile) and 2 Draw.
+function setStep(step) {
+  if (state.step === step) return;
+  state.step = step;
+  syncStepUi();
+  drawEditorGuides();
+  requestFrame(false);
+}
+
+function syncStepUi() {
+  const L = T();
+  const shape = state.step === 'shape';
+  document.body.classList.toggle('step-shape', shape);
+  document.querySelectorAll('input[name=step]').forEach((r) => { r.checked = r.value === state.step; });
+  setText('stepShapeLbl', L.stepShape);
+  setText('stepDrawLbl', L.stepDraw);
+  $('stepSwitch').setAttribute('aria-label', L.stepLabel);
+  const can = canShape();
+  $('shapeBox').hidden = !(shape && can);
+  $('shapeBlocked').hidden = !(shape && !can);
+  for (let i = 0; i < 2; i++) edBox(i).classList.toggle('shape', shape && can);
+  setText('shapeHint', tri() ? L.shapeHintTri : state.two ? L.shapeHintTwo(state.p) : L.shapeHintOne(state.p));
+  setText('shapeBlockedText', L.shapeBlocked);
+  setText('shapeToRotate', L.shapeToRotate);
+  setText('shapeToTwo', L.shapeToTwo);
+  setText('shapeReset', L.shapeReset);
+  $('shapeReset').disabled = edgesAreStraight();
+  if (state.tool === 'image' && shape) setTool('pen');
 }
 
 // Strokes are kept inside the disc the painter keeps correct (see painter.js reachRadius).
 function clampReach(w) {
-  const R = reachTile(t);
+  const R = state.two ? 0.985 : reachTile(t);
   const n = Math.hypot(w[0], w[1]);
   return n > R ? [(w[0] / n) * R, (w[1] / n) * R] : w;
 }
 
 let editorPointer = null;
 
-function initEditor() {
-  const cv = $('editorCanvas');
+function initEditorCanvas(i) {
+  const cv = edCanvas(i);
   cv.addEventListener('pointerdown', (e) => {
     if (e.button !== 0 && e.pointerType === 'mouse') return;
     if (editorPointer !== null) return; // a second finger is ignored
+    if (state.step === 'shape') return;
+    if (state.tool === 'image' && !art(i).image) return; // nothing to move: do not draw
+    const a = art(i);
     editorPointer = e.pointerId;
     cv.setPointerCapture(e.pointerId);
     const w = clampReach(toTileCoords(cv, e));
-    if (state.tool === 'image' && state.image) {
-      imgDrag = { w, cx: state.image.cx, cy: state.image.cy };
+    if (state.tool === 'image' && a.image) {
+      imgDrag = { i, w, cx: a.image.cx, cy: a.image.cy };
+      if (state.imgTile !== i) { state.imgTile = i; syncImageUi(); drawEditorGuides(); }
       return;
     }
     const batch = 'b' + (++batchCounter);
@@ -374,32 +724,34 @@ function initEditor() {
       color: state.color, width: state.width / 300, eraser: state.tool === 'eraser',
       pts: [w], batch,
     };
-    state.strokes.push(st);
-    drawing = { st, last: w };
-    paintSegments(strokeCtx, N_TILE, t, elements, st, 0, 0);
-    history.push(() => { state.strokes = state.strokes.filter((s) => s.batch !== batch); repaintStrokes(); tileChanged(false); });
-    tileChanged();
+    a.strokes.push(st);
+    drawing = { st, last: w, i };
+    paintStroke(i, st, 0, 0);
+    history.push(() => { a.strokes = a.strokes.filter((s) => s.batch !== batch); repaintStrokes(i); tileChanged(i, false); });
+    tileChanged(i);
+    if (state.preset) { state.preset = null; syncTilingUi(); }
   });
   cv.addEventListener('pointermove', (e) => {
     if (e.pointerId !== editorPointer) return;
-    if (imgDrag && state.image) {
+    if (imgDrag && imgDrag.i === i && art(i).image) {
       const w = toTileCoords(cv, e);
-      state.image.cx = imgDrag.cx + (w[0] - imgDrag.w[0]);
-      state.image.cy = imgDrag.cy + (w[1] - imgDrag.w[1]);
+      const im = art(i).image;
+      im.cx = imgDrag.cx + (w[0] - imgDrag.w[0]);
+      im.cy = imgDrag.cy + (w[1] - imgDrag.w[1]);
       imageChanged();
       return;
     }
-    if (!drawing) return;
+    if (!drawing || drawing.i !== i) return;
     const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
     for (const ev of evs.length ? evs : [e]) {
       const w = clampReach(toTileCoords(cv, ev));
       if (Math.hypot(w[0] - drawing.last[0], w[1] - drawing.last[1]) < 0.004) continue;
       drawing.st.pts.push(w);
       drawing.last = w;
-      const i = drawing.st.pts.length - 1;
-      paintSegments(strokeCtx, N_TILE, t, elements, drawing.st, i, i);
+      const k = drawing.st.pts.length - 1;
+      paintStroke(i, drawing.st, k, k);
     }
-    tileChanged();
+    tileChanged(i);
   });
   const end = (e) => {
     if (e.pointerId !== editorPointer) return;
@@ -411,26 +763,37 @@ function initEditor() {
   cv.addEventListener('pointercancel', end);
   cv.addEventListener('lostpointercapture', end);
   cv.addEventListener('wheel', (e) => {
-    if (state.tool !== 'image' || !state.image) return;
+    const im = art(i).image;
+    if (state.tool !== 'image' || !im) return;
     e.preventDefault();
-    state.image.width = Math.min(10, Math.max(0.1, state.image.width * Math.exp(-e.deltaY * 0.001)));
-    $('imgSize').value = String(Math.round(state.image.width * 100));
+    if (state.imgTile !== i) { state.imgTile = i; syncImageUi(); }
+    im.width = Math.min(10, Math.max(0.1, im.width * Math.exp(-e.deltaY * 0.001)));
+    $('imgSize').value = String(Math.round(im.width * 100));
     imageChanged();
   }, { passive: false });
+}
+
+function initEditor() {
+  initEditorCanvas(0);
+  initEditorCanvas(1);
 
   // tools
   document.querySelectorAll('.tool[data-tool]').forEach((b) => b.addEventListener('click', () => setTool(b.dataset.tool)));
   $('undoBtn').addEventListener('click', () => { const u = history.pop(); if (u) u(); });
   $('clearBtn').addEventListener('click', () => {
-    if (!state.strokes.length && !state.image) return;
-    const savedStrokes = state.strokes;
-    const savedImage = state.image;
-    state.strokes = [];
-    state.image = null;
-    history.push(() => { state.strokes = savedStrokes; state.image = savedImage; repaintStrokes(); syncImage(); tileChanged(false); });
+    const n = nTiles();
+    const arts = [...Array(n).keys()].map(art);
+    if (arts.every((a) => !a.strokes.length && !a.image)) return;
+    const saved = arts.map((a) => ({ strokes: a.strokes, image: a.image }));
+    arts.forEach((a) => { a.strokes = []; a.image = null; });
+    history.push(() => {
+      arts.forEach((a, i) => { a.strokes = saved[i].strokes; a.image = saved[i].image; });
+      repaintStrokes(); syncImage(); markEditors(); requestFrame(false);
+    });
     repaintStrokes();
     syncImage();
-    tileChanged(false);
+    markEditors();
+    requestFrame(false);
   });
   const sw = $('swatches');
   for (const c of SWATCHES) {
@@ -441,39 +804,75 @@ function initEditor() {
     sw.append(b);
   }
   $('colorInput').addEventListener('input', (e) => setColor(e.target.value));
-  $('bgInput').addEventListener('input', (e) => { state.bg = e.target.value; renderer.setBackground(state.bg); dirtyEditor = true; requestFrame(true); });
+  $('bgInput').addEventListener('input', (e) => setBg(0, e.target.value));
+  $('bgInput0').addEventListener('input', (e) => setBg(0, e.target.value));
+  $('bgInput1').addEventListener('input', (e) => setBg(1, e.target.value));
   $('widthInput').addEventListener('input', (e) => { state.width = Number(e.target.value); });
   $('widthInput').value = String(state.width);
   if (state.tool === 'eraser') setTool('pen');
 
+  // layout and edge shaping
+  document.querySelectorAll('input[name=layout]').forEach((r) => r.addEventListener('change', () => setLayout(r.value === 'two')));
+  document.querySelectorAll('input[name=step]').forEach((r) => r.addEventListener('change', () => setStep(r.value)));
+  document.querySelectorAll('input[name=form]').forEach((r) => r.addEventListener('change', () => setForm(r.value)));
+  $('shapeToRotate').addEventListener('click', () => setMode('rotate'));
+  $('shapeToTwo').addEventListener('click', () => setLayout(true));
+  $('shapeReset').addEventListener('click', () => {
+    if (edgesAreStraight()) return;
+    const before = cloneEdges(state.edges2);
+    state.edges2 = tri() ? straightTri() : state.two ? straightEdges(state.p) : oneStraight(state.p);
+    history.push(() => { state.edges2 = before; edgesChanged(false); });
+    edgesChanged(false);
+  });
+  const ro = new ResizeObserver(() => positionHandles());
+  ro.observe($('editor'));
+  ro.observe($('editor2'));
+
   // upload
-  $('uploadBtn').addEventListener('click', () => $('fileInput').click());
-  $('fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadImageFile(f); e.target.value = ''; });
+  $('uploadBtn').addEventListener('click', () => { uploadTarget = 0; $('fileInput').click(); });
+  for (let i = 0; i < 2; i++) {
+    $('tileUp' + i).addEventListener('click', () => { uploadTarget = i; $('fileInput').click(); });
+    $('tileRm' + i).addEventListener('click', () => removeImage(i, true));
+  }
+  $('fileInput').addEventListener('change', (e) => { const f = e.target.files[0]; if (f) loadImageFile(f, uploadTarget); e.target.value = ''; });
   // a file dropped anywhere else must not make the browser navigate away from the page
   const hasFiles = (e) => e.dataTransfer && [...(e.dataTransfer.types || [])].includes('Files');
   window.addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
   window.addEventListener('drop', (e) => { if (hasFiles(e)) e.preventDefault(); });
-  for (const el of [$('editor'), $('uploadBox')]) {
-    el.addEventListener('dragover', (e) => { e.preventDefault(); $('editor').classList.add('drop'); });
-    el.addEventListener('dragleave', () => $('editor').classList.remove('drop'));
+  const dropOn = (el, target) => {
+    el.addEventListener('dragover', (e) => { e.preventDefault(); el.classList.add('drop'); });
+    el.addEventListener('dragleave', () => el.classList.remove('drop'));
     el.addEventListener('drop', (e) => {
       e.preventDefault();
-      $('editor').classList.remove('drop');
+      el.classList.remove('drop');
       const f = e.dataTransfer && e.dataTransfer.files[0];
-      if (f) loadImageFile(f);
+      if (f) loadImageFile(f, target());
     });
-  }
-  $('imgSize').addEventListener('input', (e) => { if (state.image) { state.image.width = Number(e.target.value) / 100; imageChanged(); } });
-  $('imgRot').addEventListener('input', (e) => { if (state.image) { state.image.angle = (Number(e.target.value) * Math.PI) / 180; imageChanged(); } });
-  $('imgRemove').addEventListener('click', () => removeImage(true));
+  };
+  dropOn($('editor'), () => 0);
+  dropOn($('editor2'), () => 1);
+  dropOn($('uploadBox'), () => (state.two ? state.imgTile : 0));
+  $('imgSize').addEventListener('input', (e) => { const im = art(state.imgTile).image; if (im) { im.width = Number(e.target.value) / 100; imageChanged(); } });
+  $('imgRot').addEventListener('input', (e) => { const im = art(state.imgTile).image; if (im) { im.angle = (Number(e.target.value) * Math.PI) / 180; imageChanged(); } });
+  $('imgRemove').addEventListener('click', () => removeImage(state.imgTile, true));
   $('imgFill').addEventListener('click', () => {
-    const im = state.image;
+    const im = art(state.imgTile).image;
     if (!im) return;
+    const a = art(state.imgTile);
     const prev = { cx: im.cx, cy: im.cy, angle: im.angle, width: im.width };
     Object.assign(im, fillPlacement(im.canvas));
-    history.push(() => { if (state.image === im) { Object.assign(im, prev); syncImage(); } });
+    history.push(() => { if (a.image) { Object.assign(a.image, prev); syncImage(); } });
     syncImage();
   });
+}
+
+let uploadTarget = 0;
+
+function setBg(i, hex) {
+  art(i).bg = hex;
+  renderer.setBackground(hex, i);
+  dirtyEd[i] = true;
+  requestFrame(true);
 }
 
 function setColor(c) {
@@ -483,24 +882,251 @@ function setColor(c) {
   document.querySelectorAll('.swatch').forEach((b) => b.setAttribute('aria-pressed', String(b.getAttribute('aria-label') === c)));
 }
 
-function imageChanged() {
-  renderer.setPlacement(placementOf());
+// ---------------------------------------------------------------- shaping the shared edges
+// Each tile shows handles on its own outline. A handle slides along the normal of the edge (see
+// twotile.js); tile 2 sees every edge the other way round, so its side and handle numbers are mirrored.
+let handleEls = [[], []];
+let shapeDrag = null;
+let lastEdit = null;
+
+function buildHandles() {
+  const n = rowLen();
+  for (let tile = 0; tile < 2; tile++) {
+    const svg = $('handles' + tile);
+    svg.replaceChildren();
+    handleEls[tile] = [];
+    if (tile >= nTiles()) continue;
+    const hl = document.createElementNS(NS, 'path');
+    hl.setAttribute('class', 'edgehl');
+    hl.setAttribute('fill', 'none');
+    svg.append(hl);
+    for (let j = 0; j < (tri() ? 3 : state.p); j++) {
+      for (let idx = 0; idx < n; idx++) {
+        if (!state.two && idx === (n - 1) / 2) continue; // the middle of a side of the one tile stays put
+        const g = document.createElementNS(NS, 'g');
+        g.setAttribute('class', 'hnd');
+        g.setAttribute('role', 'slider');
+        g.setAttribute('tabindex', '0');
+        g.setAttribute('aria-valuemin', '-100');
+        g.setAttribute('aria-valuemax', '100');
+        g.setAttribute('aria-orientation', 'horizontal');
+        const hit = document.createElementNS(NS, 'circle');
+        hit.setAttribute('class', 'hit');
+        const vis = document.createElementNS(NS, 'circle');
+        vis.setAttribute('class', 'vis');
+        g.append(hit, vis);
+        const k = sideOf(tile, j);
+        const i = handleOf(tile, idx);
+        g.addEventListener('pointerenter', () => setHl(k, i, 'hover'));
+        g.addEventListener('pointerleave', () => clearHl('hover'));
+        g.addEventListener('focus', () => setHl(k, i, 'focus'));
+        g.addEventListener('blur', () => clearHl('focus'));
+        g.addEventListener('keydown', (e) => onHandleKey(e, tile, j, idx));
+        g.addEventListener('pointerdown', (e) => onHandleDown(e, tile, j, idx, g));
+        svg.append(g);
+        handleEls[tile].push({ g, hit, vis, j, idx, k, i });
+      }
+    }
+  }
+  hl = { hover: null, focus: null, drag: null };
+  positionHandles();
+}
+
+// Number of handles on one edge: 3 on a shared edge of two tiles, 5 (4 movable) on a side of the one tile.
+const rowLen = () => (tri() ? N_TRI : state.two ? N_HANDLES : N_ONE);
+// Side and handle of the shared edge that handle (j, idx) of an editor stands for (the triangle form has no mirroring).
+const sideOf = (tile, j) => (tri() ? j : editorSide(state.p, tile, j));
+const handleOf = (tile, idx) => (tri() ? idx : editorHandle(tile, idx));
+// Normalised value of handle i of side k (a preset's finer curve is read at the handle's place).
+function edgeVal(k, i) {
+  if (!tri()) return state.edges2[k][i];
+  const row = state.triRows[k];
+  if (row.length === N_TRI) return row[i];
+  const u = triHandleU(i, N_TRI);
+  const lim = triLimit(t, k, u);
+  return lim > 0 ? Math.max(-1, Math.min(1, triOffset(t, k, row, u) / lim)) : 0;
+}
+// The handles that move together with handle i: the same handle on every side and, because the curve is
+// antisymmetric about the side midpoint, the mirrored handle on every side (one tile only).
+const linked = (k, i, k2, i2) => (state.two ? k === k2 && i === i2 : i2 === i || i2 === rowLen() - 1 - i);
+
+// Linked highlight: the handle under the pointer / focus / drag, and the same edge in both tiles.
+let hl = { hover: null, focus: null, drag: null };
+function setHl(k, i, src) {
+  hl[src] = { k, i };
+  applyHl();
+}
+function clearHl(src) {
+  hl[src] = null;
+  applyHl();
+}
+function applyHl() {
+  const cur = hl.drag || hl.hover || hl.focus;
+  for (let tile = 0; tile < 2; tile++) {
+    const path = handleEls[tile].length ? $('handles' + tile).querySelector('.edgehl') : null;
+    for (const h of handleEls[tile]) {
+      h.g.classList.toggle('link', !!cur && linked(cur.k, cur.i, h.k, h.i));
+      h.g.classList.toggle('sameedge', !!cur && (!state.two || h.k === cur.k));
+    }
+    if (!path) continue;
+    if (!cur) { path.removeAttribute('d'); continue; }
+    const sides = state.two ? [cur.k] : Array.from({ length: state.p }, (_, k) => k);
+    path.setAttribute('d', sides.map((k) => {
+      if (tri()) {
+        const pts = triCurve(t, state.triRows, k, 48, tile === 0 ? 1 : -1).map((z) => [z[0] / t.s, -z[1] / t.s]);
+        return 'M' + pts.map((q) => q[0].toFixed(4) + ' ' + q[1].toFixed(4)).join('L');
+      }
+      const pts = edgeCurve(t, state.edges2, k, 48).map((z) => {
+        const w = tile === 0 ? z : [reflect(t, k, z)[0], -reflect(t, k, z)[1]];
+        return [w[0] / t.s, -w[1] / t.s];
+      });
+      return 'M' + pts.map((q) => q[0].toFixed(4) + ' ' + q[1].toFixed(4)).join('L');
+    }).join(''));
+  }
+}
+
+// Where handle i of side k sits in the editor of a tile (tile 2 is edited in the mirrored frame).
+function triPos(tile, k, i) {
+  const u = triHandleU(i, N_TRI);
+  return triPoint(t, k, u, (tile === 0 ? 1 : -1) * triOffset(t, k, state.triRows[k], u));
+}
+
+function positionHandles() {
+  const L = T();
+  for (let tile = 0; tile < nTiles(); tile++) {
+    const size = edCanvas(tile).clientWidth || 300;
+    const unit = size / 2;
+    const rv = 5.5 / unit;
+    const pos = handleEls[tile].map((h) => (tri() ? triPos(tile, h.k, h.i) : handlePosition(t, state.edges2, tile, editorSide(state.p, tile, h.j), editorHandle(tile, h.idx))));
+    // touch target: as large as fits (at most 22 px) without reaching into the next handle,
+    // so the circles never overlap and a touch always lands on the nearest handle
+    const rhOf = (n) => {
+      let m = Infinity;
+      pos.forEach((q, b) => { if (b !== n) m = Math.min(m, Math.hypot(pos[n][0] - q[0], pos[n][1] - q[1]) / t.s); });
+      return Math.max(rv * 1.2, Math.min(22 / unit, m / 2 - 0.5 / unit));
+    };
+    let n = 0;
+    for (const h of handleEls[tile]) {
+      const rh = rhOf(n++);
+      const k = h.k;
+      const i = h.i;
+      const P = pos[n - 1];
+      const cx = P[0] / t.s;
+      const cy = -P[1] / t.s;
+      h.hit.setAttribute('cx', cx.toFixed(4)); h.hit.setAttribute('cy', cy.toFixed(4)); h.hit.setAttribute('r', rh.toFixed(4));
+      h.vis.setAttribute('cx', cx.toFixed(4)); h.vis.setAttribute('cy', cy.toFixed(4)); h.vis.setAttribute('r', rv.toFixed(4));
+      const shown = tile === 0 ? edgeVal(k, i) : -edgeVal(k, i);
+      const pct = Math.round(shown * 100);
+      h.g.setAttribute('aria-valuenow', String(pct));
+      h.g.setAttribute('aria-valuetext', L.handleValue(pct));
+      h.g.setAttribute('aria-label', tri() ? L.handleLabelTri(tile + 1, h.j + 1, h.idx + 1) : state.two ? L.handleLabel(tile + 1, h.j + 1, h.idx + 1) : L.handleLabelOne(h.j + 1, h.i + 1));
+    }
+  }
+  applyHl();
+}
+
+function edgesChanged(fast = true) {
+  syncShaped();
+  if (tri()) renderer.setTri(triUniforms(t, state.triRows));
+  if (usesMask()) rebuildMask();
+  $('shapeReset').disabled = edgesAreStraight();
   drawEditorGuides();
-  dirtyEditor = true;
+  requestFrame(fast);
+}
+
+function setEdgeValue(k, i, v) {
+  const c = Math.max(-1, Math.min(1, v));
+  if (edgeVal(k, i) === c) return false;
+  if (tri()) {
+    if (state.triRows[k].length !== N_TRI) state.triRows[k] = triResample(t, k, state.triRows[k]); // a preset's fine curve becomes the 5 handle values
+    state.triRows[k][i] = c;
+  } else if (state.two) state.edges2[k][i] = c;
+  else setOneEdge(state.edges2, i, c); // the same curve on every side, antisymmetric about the midpoint
+  if (state.preset) { state.preset = null; syncTilingUi(); }
+  edgesChanged(true);
+  return true;
+}
+
+function onHandleKey(e, tile, j, idx) {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  const dirs = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 };
+  const k = sideOf(tile, j);
+  const i = handleOf(tile, idx);
+  const sgn = tile === 0 ? 1 : -1;
+  let target;
+  if (e.key in dirs) target = edgeVal(k, i) + dirs[e.key] * sgn * (e.shiftKey ? 0.2 : 0.05);
+  else if (e.key === 'Home') target = 0;
+  else return;
+  e.preventDefault();
+  const before = cloneEdges(state.edges2);
+  if (!setEdgeValue(k, i, target)) return;
+  const now = performance.now();
+  const key = state.two ? `${k}:${i}` : `one:${i}`;
+  const top = history[history.length - 1];
+  if (lastEdit && lastEdit.key === key && now - lastEdit.time < 900 && top === lastEdit.fn) { lastEdit.time = now; return; }
+  const fn = () => { state.edges2 = before; edgesChanged(false); };
+  history.push(fn);
+  lastEdit = { key, time: now, fn };
+}
+
+function onHandleDown(e, tile, j, idx, g) {
+  if (e.button !== 0 && e.pointerType === 'mouse') return;
+  if (editorPointer !== null) return;
+  editorPointer = e.pointerId;
+  g.setPointerCapture(e.pointerId);
+  g.focus({ preventScroll: true });
+  e.preventDefault();
+  setHl(sideOf(tile, j), handleOf(tile, idx), 'drag');
+  shapeDrag = { tile, k: sideOf(tile, j), i: handleOf(tile, idx), before: cloneEdges(state.edges2), moved: false, g };
+  const move = (ev) => {
+    if (ev.pointerId !== editorPointer || !shapeDrag) return;
+    const w = toTileCoords(edCanvas(tile), ev);
+    const wz = [w[0] * t.s, w[1] * t.s];
+    const v = tri() ? triHandleValueAt(t, tile, shapeDrag.k, shapeDrag.i, wz, N_TRI) : handleValueAt(t, tile, shapeDrag.k, shapeDrag.i, wz, rowLen());
+    if (!shapeDrag.moved && edgeVal(shapeDrag.k, shapeDrag.i) === v) return;
+    if (!shapeDrag.moved) {
+      shapeDrag.moved = true;
+      const before = shapeDrag.before;
+      history.push(() => { state.edges2 = before; edgesChanged(false); });
+    }
+    setEdgeValue(shapeDrag.k, shapeDrag.i, v);
+  };
+  const end = (ev) => {
+    if (ev.pointerId !== editorPointer) return;
+    editorPointer = null;
+    shapeDrag = null;
+    clearHl('drag');
+    g.removeEventListener('pointermove', move);
+    g.removeEventListener('pointerup', end);
+    g.removeEventListener('pointercancel', end);
+    if (g.hasPointerCapture(ev.pointerId)) g.releasePointerCapture(ev.pointerId);
+    requestFrame(false);
+  };
+  g.addEventListener('pointermove', move);
+  g.addEventListener('pointerup', end);
+  g.addEventListener('pointercancel', end);
+}
+
+function imageChanged() {
+  const i = state.imgTile;
+  renderer.setPlacement(placementOf(i), i);
+  drawEditorGuides();
+  dirtyEd[i] = true;
   requestFrame(true);
 }
 
 // Placement that covers the whole fundamental tile: the image is at least as large as the
 // circle through the corners of the tile polygon (so no background shows inside the tile).
-function fillPlacement(canvas) {
+function fillPlacement(canvas, two = state.two, tt = t) {
   const aspect = canvas.height / canvas.width; // height / width
-  const need = (2 * t.rv) / t.s * 1.03; // diameter of that circle, in tile units
+  const need = two ? 1.95 : (2 * tt.rv) / tt.s * 1.03; // diameter of that circle, in tile units
   const width = Math.min(10, Math.max(need, need / aspect));
   return { cx: 0, cy: 0, angle: 0, width };
 }
 
-function loadImageFile(file) {
+function loadImageFile(file, tile = 0) {
   $('uploadErr').hidden = true;
+  const a = art(tile); // the artwork the picture is meant for, fixed now, not when it has loaded
   const url = URL.createObjectURL(file);
   const img = new Image();
   const isSvg = file.type === 'image/svg+xml' || /\.svg$/i.test(file.name);
@@ -521,11 +1147,17 @@ function loadImageFile(file) {
     c.width = Math.max(1, Math.round(nw * sc));
     c.height = Math.max(1, Math.round(nh * sc));
     try { c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); } catch { imageBad(); return; }
-    const prev = state.image;
-    state.image = { canvas: c, name: file.name, ...fillPlacement(c) };
-    history.push(() => { state.image = prev; syncImage(); });
-    syncImage();
-    setTool('image');
+    const visible = art(tile) === a; // the layout may have been switched while it loaded
+    const prev = a.image;
+    // the placement is for the layout the artwork belongs to, which may not be the one on screen
+    const forTwo = a !== state.one;
+    a.image = { canvas: c, name: file.name, ...fillPlacement(c, forTwo, forTwo || visible ? t : makeTiling(state.p, state.q)) };
+    history.push(() => { a.image = prev; syncImage(); });
+    if (visible) {
+      state.imgTile = tile;
+      syncImage();
+      setTool('image');
+    } else flash(T().imgOtherLayout);
   };
   const imageBad = () => {
     $('uploadErr').textContent = T().imgBad;
@@ -535,29 +1167,46 @@ function loadImageFile(file) {
   img.src = url;
 }
 
-function removeImage(record) {
-  if (!state.image) return;
-  const prev = state.image;
-  state.image = null;
-  if (record) history.push(() => { state.image = prev; syncImage(); });
+function removeImage(tile, record) {
+  const a = art(tile);
+  if (!a.image) return;
+  const prev = a.image;
+  a.image = null;
+  if (record) history.push(() => { a.image = prev; syncImage(); });
   syncImage();
 }
 
-function syncImage() {
-  const im = state.image;
-  $('toolImage').hidden = !im;
+// Buttons and sliders that belong to the picture of the tile the visitor last worked on.
+function syncImageUi() {
+  const two = state.two;
+  const withImg = [...Array(nTiles()).keys()].filter((i) => art(i).image);
+  if (!two) state.imgTile = 0;
+  else if (!withImg.includes(state.imgTile) && withImg.length) state.imgTile = withImg[0];
+  const im = art(state.imgTile).image;
+  $('toolImage').hidden = !withImg.length;
   $('imageControls').hidden = !im;
-  if (!im && state.tool === 'image') setTool('pen');
-  renderer.setImage(im ? im.canvas : null);
-  renderer.setPlacement(placementOf());
+  $('imgForNote').hidden = !(two && im);
+  setText('imgForNote', T().imgFor(state.imgTile + 1));
+  for (let i = 0; i < 2; i++) $('tileRm' + i).hidden = !(two && state.tiles[i].image);
+  if (!withImg.length && state.tool === 'image') setTool('pen');
   if (im) {
     $('imgSize').value = String(Math.round(im.width * 100));
     $('imgRot').value = String(Math.round((im.angle * 180) / Math.PI));
   }
+}
+
+function syncImage() {
+  for (let i = 0; i < nTiles(); i++) {
+    const a = art(i);
+    renderer.setImage(a.image ? a.image.canvas : null, i);
+    renderer.setPlacement(placementOf(i), i);
+  }
+  syncImageUi();
   drawEditorGuides();
-  dirtyEditor = true;
+  markEditors();
   requestFrame(false);
 }
+
 
 // ---------------------------------------------------------------- disk geometry helpers
 let diskSize = 600;
@@ -588,6 +1237,7 @@ function initDisk() {
   ov.addEventListener('mousedown', (e) => { e.preventDefault(); $('disk').focus({ preventScroll: true }); });
   ov.addEventListener('pointerdown', (e) => {
     if (diskPointer !== null) return; // a second finger is ignored
+    cancelGo();
     const target = e.target;
     $('disk').focus({ preventScroll: true });
     const z = diskPoint(e);
@@ -654,6 +1304,7 @@ function initDisk() {
     const dirs = { ArrowRight: 0, ArrowUp: Math.PI / 2, ArrowLeft: Math.PI, ArrowDown: -Math.PI / 2 };
     if (e.key in dirs) {
       e.preventDefault();
+      cancelGo();
       state.view = walkIso(dirs[e.key], e.shiftKey ? 0.4 : 0.15).compose(state.view);
       reduceNow();
       requestFrame(true);
@@ -663,6 +1314,7 @@ function initDisk() {
     }
   });
   $('backBtn').addEventListener('click', goHome);
+  document.querySelectorAll('[data-go]').forEach((b) => b.addEventListener('click', () => goTo(b.dataset.go)));
   $('edgesChk').addEventListener('change', (e) => { state.edges = e.target.checked; requestFrame(false); });
 
   const ro = new ResizeObserver(() => resizeDisk());
@@ -677,7 +1329,45 @@ function initDisk() {
   $('triClear').addEventListener('click', () => { state.tri = []; state.placing = false; syncTriangleUi(); requestFrame(false); });
 }
 
+// ---- "Go to": slide the view to the nearest tile centre / crossing / middle of a side ----
+let goAnim = null;
+function cancelGo() {
+  if (!goAnim) return;
+  cancelAnimationFrame(goAnim.raf);
+  goAnim = null;
+}
+function goTo(kind) {
+  cancelGo();
+  const plan = planGoto(t, state.view, kind);
+  if (!plan) return;
+  const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const ms = Math.min(700, 250 + plan.dist * 250);
+  if (reduce || plan.dist < 1e-6) {
+    state.view = viewAt(plan, 1);
+    reduceNow();
+    requestFrame(false);
+    return;
+  }
+  const t0 = performance.now();
+  const step = (now) => {
+    const x = Math.min(1, (now - t0) / ms);
+    const e = x * x * (3 - 2 * x);
+    state.view = viewAt(plan, e);
+    if (x >= 1) {
+      goAnim = null;
+      reduceNow();
+      requestFrame(false);
+      return;
+    }
+    requestFrame(true);
+    goAnim.raf = requestAnimationFrame(step);
+  };
+  goAnim = { raf: 0 };
+  goAnim.raf = requestAnimationFrame(step);
+}
+
 function goHome() {
+  cancelGo();
   state.view = Iso.identity();
   tf.reset(); // the triangle's points are in original coordinates: it is back where it was placed
   requestFrame(false);
@@ -803,15 +1493,30 @@ async function exportPng(size) {
     cv.width = size; cv.height = size;
     const N = Math.min(size >= 4096 ? 4096 : 2048, renderer.limits().maxTexture);
     r2 = new HyperRenderer(cv, { N, preserve: true });
-    const sc = document.createElement('canvas');
-    sc.width = N; sc.height = N;
-    paintAll(sc.getContext('2d'), N, t, elements, state.strokes);
-    r2.setTiling(t, state.mode);
-    r2.setBackground(state.bg);
-    r2.setStrokes(sc);
-    r2.setImage(state.image ? state.image.canvas : null);
-    r2.setPlacement(placementOf());
-    r2.draw(state.view, { ss: size >= 8192 ? 1 : 2, diskFrac: 1, edges: state.edges });
+    r2.setTiling(t, effMode(), renderShape());
+    if (tri()) r2.setTri(triUniforms(t, state.triRows));
+    for (let i = 0; i < nTiles(); i++) {
+      const a = art(i);
+      const sc = document.createElement('canvas');
+      sc.width = N; sc.height = N;
+      if (state.two) {
+        const ctx = sc.getContext('2d');
+        for (const st of a.strokes) paintSegments(ctx, N, t, IDENT, st, 0, st.pts.length - 1, false);
+      } else {
+        paintAll(sc.getContext('2d'), N, t, elements, a.strokes);
+      }
+      r2.setBackground(a.bg, i);
+      r2.setStrokes(sc, i);
+      r2.setImage(a.image ? a.image.canvas : null, i);
+      r2.setPlacement(placementOf(i), i);
+    }
+    if (usesMask()) {
+      const mc = document.createElement('canvas');
+      mc.width = N; mc.height = N;
+      paintMask(mc.getContext('2d'), N, t, state.edges2);
+      r2.setMask(mc);
+    }
+    r2.draw(state.view, { ss: size >= 8192 ? 1 : 2, diskFrac: 1, edges: false, figure: state.edges });
     const gl = r2.gl;
     if (gl.getError() !== gl.NO_ERROR) throw new Error('GL error');
     if (gl.drawingBufferWidth !== size || gl.drawingBufferHeight !== size) throw new Error('drawing buffer smaller than requested');
@@ -819,7 +1524,7 @@ async function exportPng(size) {
     if (!blob) throw new Error('no blob');
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = `curveland-${state.p}-${state.q}-${state.mode}-${size}.png`;
+    a.download = `curveland-${state.p}-${state.q}-${effMode()}-${size}.png`;
     document.body.append(a);
     a.click();
     a.remove();
@@ -857,6 +1562,7 @@ function initTabs() {
 
 // Show the tiling {p,q} in the disk (used by the paper section and the three-kinds-of-space section).
 function showInDisk(p, q, message) {
+  if (state.two) setLayout(false);
   setPQ(p, q, 'q');
   state.edges = true;
   $('edgesChk').checked = true;
@@ -889,11 +1595,16 @@ function main() {
     applyLang();
     return;
   }
-  strokeCanvas = document.createElement('canvas');
-  strokeCanvas.width = N_TILE; strokeCanvas.height = N_TILE;
-  strokeCtx = strokeCanvas.getContext('2d');
-  renderer = new HyperRenderer($('disk'), { N: N_TILE, onRestore: () => { renderer.setTiling(t, state.mode); renderer.setBackground(state.bg); renderer.setStrokes(strokeCanvas); renderer.setImage(state.image ? state.image.canvas : null); renderer.setPlacement(placementOf()); dirtyEditor = true; requestFrame(false); } });
-  renderer.setStrokes(strokeCanvas);
+  strokeCanvases = [0, 1].map(() => {
+    const c = document.createElement('canvas');
+    c.width = N_TILE; c.height = N_TILE;
+    return c;
+  });
+  strokeCtxs = strokeCanvases.map((c) => c.getContext('2d'));
+  maskCanvas = document.createElement('canvas');
+  maskCanvas.width = N_TILE; maskCanvas.height = N_TILE;
+  maskCtx = maskCanvas.getContext('2d');
+  renderer = new HyperRenderer($('disk'), { N: N_TILE, onRestore: () => { syncRenderer(); markEditors(); requestFrame(false); } });
   initEditor();
   initDisk();
   initExport();
@@ -906,11 +1617,25 @@ function main() {
   const qq = num('q');
   let changed = false;
   if (pp !== null && qq !== null && isHyperbolic(pp, qq)) { state.p = pp; state.q = qq; state.preset = null; changed = true; }
-  const mode = params.get('mode');
-  if (MODES.includes(mode) && isModeValid(mode, state.p, state.q) && mode !== state.mode) { state.mode = mode; state.preset = null; changed = true; }
-  if (changed) applyTiling();
+  const mode = PRESETS.some((x) => x.id === params.get('preset')) ? null : params.get('mode'); // a named preset wins
+  if (changed) {
+    if (needsEven() && state.q % 2) {
+      const q2 = evenQ(state.p, state.q);
+      flash(T().twoQOnlyEven(q2));
+      state.q = q2;
+    }
+    applyTiling();
+  }
+  if (mode === TWO) {
+    if (params.get('form') === 'tri') state.form = 'tri';
+    setLayout(true, { record: false });
+  }
+  else if (MODES.includes(mode) && isModeValid(mode, state.p, state.q) && (mode !== state.mode || state.two)) {
+    state.two = false; state.mode = mode; state.preset = null;
+    applyTiling();
+  }
   resizeDisk();
-  window.curveland = { state, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, loadPreset, PRESETS, reachTile };
+  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setStep, canShape, shapedOne, loadPreset, PRESETS, reachTile };
 }
 
 main();

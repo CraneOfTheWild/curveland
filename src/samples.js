@@ -2,6 +2,7 @@
 // The tile polygon has its corners at radius ~ t.rv / t.s in these coordinates.
 
 import { translation, rotation, rotationAbout, hdist } from './geometry/hyperbolic.js';
+import { triFermi, triLimit, triCurve } from './geometry/tripair.js';
 
 const polar = (r, a) => [r * Math.cos(a), r * Math.sin(a)];
 
@@ -233,15 +234,94 @@ function fishBird(t) {
   return { bg: ink, strokes: out };
 }
 
+
+// Fish and bird as two triangular tiles (form "Driehoek"): the fish is tile 1, the bird is tile 2 and
+// the three old outlines c (O to V), b (V to M) and a (O to M) are the three curves of the tiles.
+// The curves are handed over as fine rows (FB_ROW values per side) so the outlines stay practically
+// the old ones; the first drag of a handle on a side resamples that side to the usual 5 handles.
+export const FB_ROW = 21;
+
+// Row of normalised offsets d(u)/limit(u) at u = (i + 1) / (n + 1) for a polyline of disk points.
+function rowOfPolyline(t, k, pts, n) {
+  const f = pts.map((z) => triFermi(t, k, z));
+  return Array.from({ length: n }, (_, i) => {
+    const u = (i + 1) / (n + 1);
+    const hits = [];
+    for (let j = 0; j + 1 < f.length; j++) {
+      const a = f[j];
+      const b = f[j + 1];
+      if ((a.u - u) * (b.u - u) <= 0 && a.u !== b.u) hits.push(a.d + ((u - a.u) / (b.u - a.u)) * (b.d - a.d));
+    }
+    hits.sort((x, y) => x - y);
+    const d = hits.length ? hits[Math.floor(hits.length / 2)] : 0; // an overhang gives 3 crossings: take the middle
+    return d / triLimit(t, k, u);
+  });
+}
+
+function fishBirdTri(t) {
+  const g = fishBirdGeometry(t);
+  const sc = (pts) => pts.map((z) => [z[0] / t.s, z[1] / t.s]);
+  const rows = [rowOfPolyline(t, 0, g.c, FB_ROW), rowOfPolyline(t, 1, g.b, FB_ROW), rowOfPolyline(t, 2, g.a, FB_ROW)];
+  const ink = '#1a1c2c';
+  const cream = '#fbeed0';
+  const at = ([u, w]) => g.toDisk(u * (1 - w + w * g.Md[0]), u * w * g.Md[1]); // same place in the sigma frame
+  const head = ([u, d]) => g.toDisk(1 + u * (g.Md[0] - 1) - d * g.Md[1], u * g.Md[1] + d * (g.Md[0] - 1));
+  // the bird's head lies in the notch of curve b; seen from the bird (tile 2) it is sigma(g^-1 z)
+  const toBird = (z) => { const q = g.rotV.apply(z); return [q[0], -q[1]]; };
+  const fishS = [];
+  const birdS = [];
+  const pen = (out) => ({
+    fill: (color, list) => out.push({ ...S(color, 0, sc(list.map(at))), fill: true }),
+    line: (color, w, list) => out.push(S(color, w, sc(catmull(list, 8).map(at)))),
+    dot: (color, w, q) => out.push(S(color, w, sc([at(q)]))),
+  });
+  const fish = pen(fishS);
+  const bird = pen(birdS);
+  // outlines in ink, along each tile's own outline
+  const outline = (sign) => [0, 1, 2].map((k) => triCurve(t, rows, k, 80, sign));
+  for (const c of outline(1)) fishS.push(S(ink, 0.014, sc(c)));
+  for (const c of outline(-1)) birdS.push(S(ink, 0.014, sc(c)));
+  fish.dot(cream, 0.062, [0.2, 0.64]);
+  fish.dot(ink, 0.032, [0.2, 0.64]);
+  fish.line(ink, 0.012, [[0.29, 0.02], [0.34, 0.5], [0.29, 0.98]]);
+  for (const [u, ws] of [[0.4, [0.2, 0.5, 0.8]], [0.47, [0.35, 0.65]], [0.54, [0.5]]]) {
+    for (const w of ws) fish.line(cream, 0.01, [[u, w - 0.11], [u + 0.045, w], [u, w + 0.11]]);
+  }
+  fish.line(ink, 0.009, [[0.77, 0.64], [0.85, 0.78], [0.92, 0.88]]);
+  fish.line(ink, 0.009, [[0.75, 0.58], [0.82, 0.67], [0.89, 0.75]]);
+  for (const m of [0, 1]) {
+    const f = (w) => (m ? 1 - w : w);
+    bird.line(cream, 0.011, [[0.93, f(0.36)], [0.9, f(0.2)], [0.93, f(0.07)]]);
+    bird.line(cream, 0.01, [[0.87, f(0.36)], [0.82, f(0.2)], [0.82, f(0.04)]]);
+    bird.line(cream, 0.01, [[0.81, f(0.37)], [0.75, f(0.22)], [0.73, f(0.04)]]);
+    bird.line(cream, 0.01, [[0.74, f(0.39)], [0.68, f(0.27)], [0.65, f(0.12)]]);
+  }
+  bird.line(cream, 0.01, [[0.56, 0.5], [0.42, 0.5], [0.26, 0.5]]);
+  // head of the bird: a yellow patch and two eyes, built where curve b makes its notch
+  const hs = g.rotV.scaleAt(head([0.6, 0.2]));
+  birdS.push({ ...S('#ffc845', 0, sc([[0.6, 0.3], [0.555, 0.21], [0.6, 0.19], [0.645, 0.21]].map((q) => toBird(head(q))))), fill: true });
+  for (const u of [0.535, 0.665]) {
+    birdS.push(S(cream, 0.034 * hs, sc([toBird(head([u, 0.13]))])), S(ink, 0.018 * hs, sc([toBird(head([u, 0.14]))])));
+  }
+  return { tiles: [{ bg: '#e8793a', strokes: fishS }, { bg: '#1f5f8b', strokes: birdS }], rows };
+}
+
+// Triangle-form presets: {tiles, rows} with rows = the three curves (see tripair.js).
+const triMakers = { fishBirdTri };
+
+// Two-tile presets: {tiles: [{bg, strokes}, {bg, strokes}], edges}. Strokes are in the tile
+// coordinates of the editor of their own tile. Add a maker here and a PRESETS line with two: true.
+const twoMakers = {};
+
 export const PRESETS = [
   { id: 'sunflower', p: 7, q: 3, mode: 'rotate', maker: 'sunflower' },
   { id: 'kaleidoscope', p: 5, q: 4, mode: 'mirror', maker: 'kaleidoscope' },
   { id: 'ripples', p: 6, q: 4, mode: 'tile', maker: 'ripples' },
   { id: 'stardust', p: 3, q: 7, mode: 'rotate', maker: 'stardust' },
-  { id: 'fishbird', p: FISHBIRD.p, q: FISHBIRD.q, mode: 'rotate', maker: 'fishBird' },
+  { id: 'fishbird', p: FISHBIRD.p, q: FISHBIRD.q, two: true, form: 'tri', maker: 'fishBirdTri' },
   { id: 'triangle', p: 3, q: 7, mode: 'rotate', maker: 'triangle' },
 ];
 
 export function buildPreset(preset, t) {
-  return makers[preset.maker](t);
+  return (preset.form === 'tri' ? triMakers : preset.two ? twoMakers : makers)[preset.maker](t);
 }
