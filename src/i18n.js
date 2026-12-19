@@ -105,7 +105,7 @@ export const STRINGS = {
     imgBad: 'Dat bestand kon ik niet als plaatje openen.',
     // tiling
     presets: 'Voorbeelden',
-    preset: { sunflower: 'Zonnebloem', kaleidoscope: 'Kaleidoscoop', ripples: 'Golfjes', stardust: 'Sterrenstof', fishbird: 'Vis en vogel', angeldevil: 'Engel en duivel', triangle: 'Driehoekje' },
+    preset: { sunflower: 'Zonnebloem', kaleidoscope: 'Kaleidoscoop', ripples: 'Golfjes', stardust: 'Sterrenstof', fishbird: 'Vis en vogel', angeldevil: 'Engel en duivel', goddessbeast: 'Maangodin en schaduwbeest', triangle: 'Driehoekje' },
     corners: 'Hoeken per tegel',
     meet: 'Tegels per punt',
     tilingNote: 'Alleen combinaties met een zadelvormige (hyperbolische) kromming zijn mogelijk: (p − 2)(q − 2) moet groter zijn dan 4.',
@@ -291,7 +291,7 @@ export const STRINGS = {
     imgOtherLayout: 'You switched layout meanwhile: the picture was put in the other layout.',
     imgBad: 'I could not open that file as a picture.',
     presets: 'Examples',
-    preset: { sunflower: 'Sunflower', kaleidoscope: 'Kaleidoscope', ripples: 'Ripples', stardust: 'Stardust', fishbird: 'Fish and bird', angeldevil: 'Angel and devil', triangle: 'Triangle' },
+    preset: { sunflower: 'Sunflower', kaleidoscope: 'Kaleidoscope', ripples: 'Ripples', stardust: 'Stardust', fishbird: 'Fish and bird', angeldevil: 'Angel and devil', goddessbeast: 'Moon goddess and shadow beast', triangle: 'Triangle' },
     corners: 'Corners per tile',
     meet: 'Tiles per point',
     tilingNote: 'Only combinations with a saddle-shaped (hyperbolic) curvature are possible: (p − 2)(q − 2) has to be larger than 4.',
