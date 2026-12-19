@@ -36,6 +36,11 @@ uniform float uTriOff[387]; // curve offsets d(u) of the three sides, 129 sample
 uniform float uTriPoly[3];  // 1 where the side is a drawn polyline (read from uTriSdf instead of uTriOff)
 uniform float uTriDmax[3];  // d range of the signed distance band of a polyline side
 uniform sampler2D uTriSdf;
+uniform int uFree;         // 1: free sides (freetile.js): the owner comes from a short list of maps and two signed distance pictures
+uniform int uFreeN0;       // number of maps of tile 1 / of tile 2
+uniform int uFreeN1;
+uniform sampler2D uFreeSdf;  // 1024 x 2048, R16F: tile 1 on top, tile 2 below, in the editor frame [-uS, uS]^2, positive outside
+uniform sampler2D uFreeCand; // 2 x 192 maps per row (a, b) and (flip), row 0 = tile 1, row 1 = tile 2
 uniform vec2 uGa;          // rotation g about V (pairs side 1) and its inverse, as (a, b) of a Moebius map
 uniform vec2 uGb;
 uniform vec2 uGia;
@@ -213,6 +218,78 @@ vec4 shadeShaped(vec2 w, float r2, float px, float edgeA) {
   return vec4(col * edgeA, edgeA);
 }
 
+// Free sides: fold into the domain (the p-gon with its mirror image across side 0, or the kite), then try
+// the maps of tile 1 in turn: the first whose image lies inside the outline owns the point. Otherwise the
+// maps of tile 2, the one that is deepest inside (smallest S) when none is strictly inside, so no gaps appear.
+// Same rule as ownerFree in freetile.js.
+const int FREE_CAP = 192;
+const float FREE_N = 1024.0;
+float freeSdf(int kind, vec2 w) {
+  vec2 q = vec2(w.x, -w.y) / (2.0 * uS) + 0.5;
+  q = clamp(q, vec2(0.5 / FREE_N), vec2(1.0 - 0.5 / FREE_N));
+  return texture(uFreeSdf, vec2(q.x, (float(kind) + q.y) * 0.5)).r;
+}
+vec2 freeMap(int kind, int i, vec2 z) {
+  vec4 ab = texelFetch(uFreeCand, ivec2(2 * i, kind), 0);
+  if (texelFetch(uFreeCand, ivec2(2 * i + 1, kind), 0).x > 0.5) z.y = -z.y;
+  return isoApply(ab.xy, ab.zw, z);
+}
+vec4 shadeFree(vec2 w0, float r2, float px, float edgeA) {
+  vec2 z = w0;
+  bool odd;
+  bool ok;
+  if (uMode == 3) {
+    ok = foldTilePar(z, odd);
+    if (odd) z = reflectSide(z, 0);
+  } else {
+    ok = foldMirror(z, odd);
+    if (odd) z.y = -z.y;
+  }
+  int kind = -1;
+  vec2 wb = z;
+  float sb = 1e9;
+  vec2 w0b = z;
+  float s0b = 1e9;
+  for (int i = 0; i < FREE_CAP; i++) {
+    if (i >= uFreeN0) break;
+    vec2 w = freeMap(0, i, z);
+    if (abs(w.x) >= uS || abs(w.y) >= uS) continue;
+    float S = freeSdf(0, w);
+    if (S < s0b) { s0b = S; w0b = w; }
+    if (S < 0.0) { kind = 0; wb = w; sb = S; break; }
+  }
+  if (kind < 0) {
+    float best = 1e9;
+    vec2 wbest = z;
+    bool have = false;
+    for (int i = 0; i < FREE_CAP; i++) {
+      if (i >= uFreeN1) break;
+      vec2 w = freeMap(1, i, z);
+      if (abs(w.x) >= uS || abs(w.y) >= uS) continue;
+      float S = freeSdf(1, w);
+      if (S < best) { best = S; wbest = w; have = true; }
+      if (S < 0.0) break;
+    }
+    if (have) { kind = 1; wb = wbest; sb = best; }
+    else { kind = 0; wb = w0b; sb = s0b; }
+  }
+  float den = max(1.0 - r2, 1e-6);
+  float f1 = (1.0 - dot(wb, wb)) / den;
+  float lod = clamp(log2(max(px * f1 / uTexelZ, 1e-6)) + 0.35, 0.0, uMaxLod);
+  vec2 uv = vec2(wb.x, -wb.y) / (2.0 * uS) + 0.5;
+  vec3 col = kind == 0 ? textureLod(uTex, uv, lod).rgb : textureLod(uTex2, uv, lod).rgb;
+  vec3 avg = uFreeN1 > 0 ? 0.5 * (textureLod(uTex2, vec2(0.5), uMaxLod).rgb + textureLod(uTex, vec2(0.5), uMaxLod).rgb)
+                         : textureLod(uTex, vec2(0.5), uMaxLod).rgb;
+  float fade = ok ? smoothstep(uFadeA, uFadeB, lod) : 1.0;
+  if (uEdges > 0.5) {
+    float e = abs(sb) / max(f1 * px, 1e-9); // distance to the outline in pixels
+    float line = (1.0 - smoothstep(0.6, 1.8, e)) * (1.0 - fade) * 0.9;
+    col = edgeInk(col, line);
+  }
+  col = mix(col, avg, fade);
+  return vec4(col * edgeA, edgeA);
+}
+
 // colour (rgb) and coverage (a) of one sample
 vec4 shadeBase(vec2 zs, float px);
 
@@ -263,6 +340,7 @@ vec4 shadeBase(vec2 zs, float px) {
   float edgeA = clamp((1.0 - sqrt(r2)) / px + 0.5, 0.0, 1.0);
   if (edgeA <= 0.0) return vec4(0.0);
   vec2 w = viewInv(zs);
+  if (uFree == 1) return shadeFree(w, r2, px, edgeA);
   if (uMode == 3) return uShaped == 2 ? shadeTri(w, r2, px, edgeA) : shadeTwo(w, r2, px, edgeA);
   if (uMode == 0 && uShaped == 1) return shadeShaped(w, r2, px, edgeA);
   bool ok;
@@ -340,7 +418,7 @@ uniform float uN;
 out vec4 outColor;
 void main() { outColor = textureLod(uStrokes, gl_FragCoord.xy / uN, 0.0); }`;
 
-const INT_UNIFORMS = new Set(['uMode', 'uP', 'uShaped', 'uVflip', 'uSS']);
+const INT_UNIFORMS = new Set(['uMode', 'uP', 'uShaped', 'uVflip', 'uSS', 'uFree', 'uFreeN0', 'uFreeN1']);
 const VEC2_ARRAYS = new Set(['uTriA', 'uTriB']);
 const FLOAT_ARRAYS = new Set(['uTriL', 'uTriOff', 'uTriPoly', 'uTriDmax']);
 
@@ -427,9 +505,23 @@ export class HyperRenderer {
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 1, 1, 0, gl.RED, gl.FLOAT, new Float32Array(1));
     this.dirtySdf = false;
+    this.freeSdfTex = this._dataTex();
+    this.freeCandTex = this._dataTex();
+    this.dirtyFree = true;
   }
 
   get twoTiles() { return this.state.mode === 'two'; }
+
+  _dataTex() {
+    const gl = this.gl;
+    const t = gl.createTexture();
+    gl.bindTexture(gl.TEXTURE_2D, t);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    return t;
+  }
 
   _simpleTex(mip) {
     const gl = this.gl;
@@ -527,6 +619,12 @@ export class HyperRenderer {
     this.dirtySdf = !!u.triSdf;
   }
 
+  /** Free sides: data from freeShaderData() in freetile.js, or null for none. */
+  setFree(data) {
+    this.state.free = data || null;
+    this.dirtyFree = !!data;
+  }
+
   setEdges(on) {
     this.state.edges = !!on;
   }
@@ -542,6 +640,18 @@ export class HyperRenderer {
       gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, 512, 768, 0, gl.RED, gl.FLOAT, this.state.tri.triSdf);
       this.dirtySdf = false;
+    }
+    if (this.dirtyFree && this.state.free) {
+      const fr = this.state.free;
+      const N = 1024;
+      gl.bindTexture(gl.TEXTURE_2D, this.freeSdfTex);
+      gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.R16F, N, 2 * N, 0, gl.RED, gl.FLOAT, fr.sdf);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.bindTexture(gl.TEXTURE_2D, this.freeCandTex);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, 2 * 192, 2, 0, gl.RGBA, gl.FLOAT, fr.cand);
+      this.dirtyFree = false;
     }
     if (this.dirtyMask && this.state.maskCanvas) {
       gl.bindTexture(gl.TEXTURE_2D, this.maskTex);
@@ -655,6 +765,7 @@ export class HyperRenderer {
       uS: st.tiling.s, uTexelZ: (2 * st.tiling.s) / this.N, uMaxLod: lg,
       uFadeA: lg - 3.8, uFadeB: lg - 0.8, uSS: ss, uEdges: edges ? 1 : 0, uFigure: figure ? 1 : 0,
       ...(st.shaped === 'tri' && st.tri ? st.tri : {}),
+      uFree: st.free ? 1 : 0, uFreeN0: st.free ? st.free.n[0] : 0, uFreeN1: st.free ? st.free.n[1] : 0,
     });
     const two = this.twoTiles;
     gl.activeTexture(gl.TEXTURE0);
@@ -669,6 +780,12 @@ export class HyperRenderer {
     gl.activeTexture(gl.TEXTURE3);
     gl.bindTexture(gl.TEXTURE_2D, this.sdfTex);
     gl.uniform1i(pr.uniforms.uTriSdf, 3);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D, this.freeSdfTex);
+    gl.uniform1i(pr.uniforms.uFreeSdf, 4);
+    gl.activeTexture(gl.TEXTURE5);
+    gl.bindTexture(gl.TEXTURE_2D, this.freeCandTex);
+    gl.uniform1i(pr.uniforms.uFreeCand, 5);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindVertexArray(this.vao);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
