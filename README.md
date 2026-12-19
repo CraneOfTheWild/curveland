@@ -26,6 +26,7 @@ Rendered check that the shader and the JS fold agree (including which tile owns 
     CHROMIUM_PATH=/path/to/chromium \
     node tests-browser/run-agree.mjs http://127.0.0.1:8000
     node tests-browser/run-layout.mjs http://127.0.0.1:8000   # disk, panel and pressed button stay put when switching modes
+    node tests-browser/run-editor.mjs http://127.0.0.1:8000   # free-mode editor window: fit, refit, tap/remove/straighten, touch, PNG
 
 ## Layout
 
