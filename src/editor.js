@@ -79,4 +79,29 @@ export function drawGuidesTri(svg, t, sides, colors, image, showFrame) {
   svg.innerHTML = h;
 }
 
+/**
+ * Guides for free sides: the tile's own outline (editor frame) is bright, the rest is dimmed. sides
+ * (optional): one point list per side, drawn in its colour (triangle form).
+ */
+export function drawGuidesFree(svg, t, outline, sides, colors, image, showFrame) {
+  const s = t.s;
+  let h = `<g transform="scale(1,-1)">`;
+  h += `<path d="M-1 -1H1V1H-1Z ${pathOf(outline, s)}" fill="rgba(14,17,36,.62)" fill-rule="evenodd"/>`;
+  h += `<path d="${pathOf(outline, s)}" fill="none" stroke="#fff" stroke-width="2.4" vector-effect="non-scaling-stroke"/>`;
+  h += `<path d="${pathOf(outline, s)}" fill="none" stroke="#1d2036" stroke-width="1" vector-effect="non-scaling-stroke" opacity=".7"/>`;
+  if (sides) {
+    sides.forEach((q, k) => {
+      h += `<path d="${pathOf(q, s, false)}" fill="none" stroke="${colors[k]}" stroke-width="3" stroke-linecap="round" vector-effect="non-scaling-stroke"/>`;
+    });
+  }
+  if (image && showFrame) {
+    const hw = image.width / 2;
+    const hh = (image.width * image.aspect) / 2;
+    const deg = (image.angle * 180) / Math.PI;
+    h += `<g transform="translate(${image.cx} ${image.cy}) rotate(${deg})"><rect x="${-hw}" y="${-hh}" width="${2 * hw}" height="${2 * hh}" fill="none" stroke="#ff7a59" stroke-width="2" stroke-dasharray="6 4" vector-effect="non-scaling-stroke"/></g>`;
+  }
+  h += `</g>`;
+  svg.innerHTML = h;
+}
+
 export { NS };

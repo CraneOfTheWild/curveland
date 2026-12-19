@@ -7,10 +7,11 @@ import { paintElements, paintSegments, paintAll, reachTile } from './painter.js'
 import { PRESETS, buildPreset } from './samples.js';
 import { STRINGS, NAMES, detectLang } from './i18n.js';
 import { initSpaces, setSpacesLang } from './spaces.js';
-import { toTileCoords, drawGuides, drawGuidesTwo, drawGuidesTri, NS } from './editor.js';
+import { toTileCoords, drawGuides, drawGuidesTwo, drawGuidesTri, drawGuidesFree, NS } from './editor.js';
 import { planGoto, viewAt } from './geometry/goto.js';
 import { isPoly } from './geometry/sidecurve.js';
 import { initShapeUi } from './shapeui.js';
+import { FREE_S, makeFreeTiling, cloneFree, freeGeom, freeOutline, freeShaderData, freeStraightRows, freeIsStraight, toFreeRows, editMap } from './geometry/freetile.js';
 import { N_TRI, straightTri, cloneTri, triStraight, triOffset, triLimit, triPoint, triCurve, triHandleU, triHandleValueAt, triUniforms } from './geometry/tripair.js';
 
 const $ = (id) => document.getElementById(id);
@@ -35,6 +36,7 @@ const state = {
   triRows: straightTri(), // the three curves of the triangle form (one row per side)
   edgeSets: {}, // shaped edges of the two tiles per p, so they survive a change of p and back
   oneSets: {}, // shaped sides of the one tile (rotate mode) per p; every side carries the same curve
+  freeSets: {}, // free sides (geometry/freetile.js) per form, p and q: rows of absolute points, see freetile.js
   step: 'draw', // 'shape' or 'draw'
   imgTile: 0,
   tool: 'pen', color: '#ff7a59', width: 14,
@@ -59,15 +61,69 @@ Object.defineProperty(state, 'edges2', {
 });
 // Shaping works with two tiles and with one tile in rotate mode (mirror and tile mode sides lie on mirrors).
 const canShape = () => state.two || state.mode === 'rotate';
+// Free sides (ADR 0007): while the shape step is open, or once a side has been drawn freely, the tile frame has
+// the wider texture domain FREE_S and the sides are rows of {free: points} in state.freeSets.
+const formNow = () => (state.two ? (state.form === 'tri' ? 'tri' : 'poly') : 'one');
+const freeKey = () => `${formNow()}:${state.p},${state.q}`;
+const freeSet = () => state.freeSets[freeKey()] || null;
+const freeActive = () => canShape() && !!freeSet() && !freeIsStraight(freeSet());
+const freeOn = () => canShape() && (state.step === 'shape' || freeActive());
+let curFree = false; // the frame the tiling t was made for
+let geomCache = null;
+const freeGeomNow = () => {
+  const rows = freeSet();
+  if (!geomCache || geomCache.rows !== rows || geomCache.t !== t) geomCache = { rows, t, g: freeGeom(t, formNow(), rows) };
+  return geomCache.g;
+};
+const freeTilings = new Map();
+const cloneFreeSets = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, v.map(cloneFree)]));
 // One tile with a curved side: the art is then only invariant under the p rotations about the centre.
-const shapedOne = () => !state.two && state.mode === 'rotate' && !edgesStraight(state.edges2);
+const shapedOne = () => !state.two && state.mode === 'rotate' && (freeActive() || !edgesStraight(state.edges2));
 // Triangle form: two tiles that are the halves of the rotate-mode kite; needs no mask (the shader works it out).
 const tri = () => state.two && state.form === 'tri';
 const needsEven = () => state.two && state.form === 'poly';
-const usesMask = () => (state.two && !tri()) || shapedOne();
+const usesMask = () => !freeActive() && ((state.two && !tri()) || shapedOne());
 const renderShape = () => (tri() ? 'tri' : shapedOne());
-const edgesAreStraight = () => (tri() ? triStraight(state.triRows) : edgesStraight(state.edges2));
+const edgesAreStraight = () => (freeSet() ? freeIsStraight(freeSet()) : tri() ? triStraight(state.triRows) : edgesStraight(state.edges2));
 const cloneE = (e) => e.map((r) => r.slice());
+const straightLegacy = () => (tri() ? straightTri() : state.two ? straightEdges(state.p) : oneStraight(state.p));
+const legacyTiling = () => (needsEven() ? makeTwoTiling(state.p, state.q) : makeTiling(state.p, state.q));
+const tilingNow = () => {
+  if (!freeOn()) return legacyTiling();
+  const key = `${state.p},${state.q}`;
+  if (!freeTilings.has(key)) freeTilings.set(key, makeFreeTiling(state.p, state.q));
+  return freeTilings.get(key);
+};
+// Free rows exist whenever the free frame is on; old rows (numbers, polylines) are converted once, with the old tiling.
+function ensureFree() {
+  if (!freeOn() || freeSet()) return;
+  const t0 = legacyTiling();
+  const form = formNow();
+  const legacyStraight = tri() ? triStraight(state.triRows) : edgesStraight(state.edges2);
+  if (legacyStraight) state.freeSets[freeKey()] = freeStraightRows(t0, form);
+  else {
+    state.freeSets[freeKey()] = toFreeRows(t0, form, state.edges2);
+    state.edges2 = straightLegacy();
+  }
+}
+// Leaving the shape step with only straight free sides: back to the old frame (and the old rows, all straight).
+function settleFree() {
+  const f = freeSet();
+  if (f && state.step !== 'shape' && freeIsStraight(f)) delete state.freeSets[freeKey()];
+}
+// The art is stored relative to the texture domain: rescale when the frame changes.
+function rescaleArts() {
+  let legS = null;
+  for (let i = 0; i < nTiles(); i++) {
+    const a = art(i);
+    if (!!a.free === curFree) continue;
+    legS = legS || legacyTiling().s;
+    const f = curFree ? legS / FREE_S : FREE_S / legS;
+    a.strokes = a.strokes.map((st) => ({ ...st, pts: st.pts.map((q) => [q[0] * f, q[1] * f]), width: st.width * f }));
+    if (a.image) a.image = { ...a.image, cx: a.image.cx * f, cy: a.image.cy * f, width: a.image.width * f };
+    a.free = curFree;
+  }
+}
 const TRI_COLORS_SIDES = ['#ff7a59', '#2fb8a8', '#f6c453'];
 let renderShaped = false;
 const cloneSets = (m) => Object.fromEntries(Object.entries(m).map(([k, v]) => [k, cloneEdges(v)]));
@@ -309,6 +365,10 @@ function paintingElements() {
 
 // When the first side gets a curve (or the last one is made straight again) the stroke canvases change
 // meaning: repaint them and tell the renderer.
+function syncFreeData() {
+  renderer.setFree(freeActive() ? freeShaderData(freeGeomNow(), t.s) : null);
+}
+
 function syncShaped() {
   if (tri()) return;
   const sh = shapedOne();
@@ -324,6 +384,7 @@ function syncRenderer() {
   renderShaped = shapedOne();
   renderer.setTiling(t, effMode(), renderShape());
   if (tri()) renderer.setTri(triUniforms(t, state.triRows));
+  syncFreeData();
   for (let i = 0; i < nTiles(); i++) {
     const a = art(i);
     renderer.setBackground(a.bg, i);
@@ -347,7 +408,11 @@ function applyTiling({ resetView = true } = {}) {
   if (needsEven()) {
     if (!isModeValid(TWO, state.p, state.q)) state.q = evenQ(state.p, state.q);
   } else if (!state.two && !isModeValid(state.mode, state.p, state.q)) state.mode = 'rotate';
-  t = needsEven() ? makeTwoTiling(state.p, state.q) : makeTiling(state.p, state.q);
+  settleFree();
+  ensureFree();
+  t = tilingNow();
+  curFree = freeOn();
+  rescaleArts();
   elements = paintingElements();
   syncRenderer();
   repaintStrokes();
@@ -367,7 +432,11 @@ function drawEditorGuides() {
     const a = art(i);
     const im = a.image ? { ...a.image, aspect: a.image.canvas.height / a.image.canvas.width } : null;
     const frame = state.tool === 'image' && state.imgTile === i;
-    if (tri()) {
+    if (freeOn() && freeSet()) {
+      const g = freeGeomNow();
+      const sides = tri() ? g.curves.map((c, k) => c.map(editMap(t, 'tri', i, k).toEd)) : null;
+      drawGuidesFree(edOverlay(i), t, freeOutline(g, i), sides, TRI_COLORS_SIDES, im, frame);
+    } else if (tri()) {
       const sign = i === 0 ? 1 : -1;
       const sides = [0, 1, 2].map((k) => triCurve(t, state.triRows, k, 32, sign));
       drawGuidesTri(edOverlay(i), t, sides, TRI_COLORS_SIDES, im, frame);
@@ -400,7 +469,7 @@ function triWindow() {
   return { h, cx, cy };
 }
 
-const baseWindow = () => (tri() ? triWindow() : { h: 1, cx: 0, cy: 0 });
+const baseWindow = () => (tri() && !freeOn() ? triWindow() : { h: 1, cx: 0, cy: 0 });
 const editorWindow = (i = 0) => (shapeUi && state.step === 'shape' && canShape() ? shapeUi.windowFor(i, baseWindow()) : baseWindow());
 
 function zoomEditors() {
@@ -600,8 +669,8 @@ function buildPresets() {
   }
 }
 
-const copyArt = (a) => ({ strokes: a.strokes.slice(), image: a.image && { ...a.image }, bg: a.bg });
-const putArt = (a, c) => { a.strokes = c.strokes.slice(); a.image = c.image && { ...c.image }; a.bg = c.bg; };
+const copyArt = (a) => ({ strokes: a.strokes.slice(), image: a.image && { ...a.image }, bg: a.bg, free: !!a.free });
+const putArt = (a, c) => { a.strokes = c.strokes.slice(); a.image = c.image && { ...c.image }; a.bg = c.bg; a.free = !!c.free; };
 
 function snapshot() {
   return {
@@ -610,6 +679,7 @@ function snapshot() {
     oneBack: state.oneBack && { from: state.oneBack.from.slice(), to: state.oneBack.to.slice() },
     edgeSets: cloneSets(state.edgeSets),
     oneSets: cloneSets(state.oneSets),
+    freeSets: cloneFreeSets(state.freeSets),
     arts: [copyArt(state.one), ...state.polyTiles.map(copyArt), ...state.triTiles.map(copyArt)],
   };
 }
@@ -622,6 +692,7 @@ function restore(sn) {
   state.oneBack = sn.oneBack && { from: sn.oneBack.from.slice(), to: sn.oneBack.to.slice() };
   state.edgeSets = cloneSets(sn.edgeSets);
   state.oneSets = cloneSets(sn.oneSets);
+  state.freeSets = cloneFreeSets(sn.freeSets);
   putArt(state.one, sn.arts[0]);
   putArt(state.polyTiles[0], sn.arts[1]);
   putArt(state.polyTiles[1], sn.arts[2]);
@@ -652,6 +723,7 @@ function loadPreset(pr, record = true) {
     const sample = buildPreset(pr, makeTiling(pr.p, pr.q));
     putArt(state.one, { strokes: sample.strokes.map((s) => ({ ...s })), image: null, bg: sample.bg });
   }
+  delete state.freeSets[freeKey()];
   state.step = 'draw'; // a preset comes with a picture
   if (record) history.push(() => restore(before));
   applyTiling();
@@ -675,6 +747,7 @@ function setStep(step) {
   if (state.step === step) return;
   state.step = step;
   if (shapeUi) shapeUi.reset();
+  if (freeOn() !== curFree) applyTiling({ resetView: false });
   syncStepUi();
   drawEditorGuides();
   requestFrame(false);
@@ -787,9 +860,11 @@ function initEditor() {
   initEditorCanvas(1);
   shapeUi = initShapeUi({
     state, t: () => t, tri, nTiles, edCanvas, edBox, T, flash, canShape,
-    rowOf: (k) => (tri() ? state.triRows[k] : state.edges2[k]),
-    snap: () => cloneEdges(state.edges2),
-    pushUndo: (before) => history.push(() => { state.edges2 = before; edgesChanged(false); }),
+    rowOf: (k) => (freeSet() ? freeSet()[k] : tri() ? state.triRows[k] : state.edges2[k]),
+    free: () => freeOn() && !!freeSet(), form: formNow, freeRows: () => freeSet(),
+    setFreeRows, restore: (sn) => { shapeRestore(sn); edgesChanged(false); },
+    snap: shapeSnap,
+    pushUndo: (before) => history.push(() => { shapeRestore(before); edgesChanged(false); }),
     setSide, straighten: straightenSide, sideStraight,
     baseWindow, window: editorWindow,
     zoomed: () => { zoomEditors(); positionHandles(); shapeUi.render(); },
@@ -839,9 +914,10 @@ function initEditor() {
   $('shapeToTwo').addEventListener('click', () => setLayout(true));
   $('shapeReset').addEventListener('click', () => {
     if (edgesAreStraight()) return;
-    const before = cloneEdges(state.edges2);
-    state.edges2 = tri() ? straightTri() : state.two ? straightEdges(state.p) : oneStraight(state.p);
-    history.push(() => { state.edges2 = before; edgesChanged(false); });
+    const before = shapeSnap();
+    if (freeSet()) state.freeSets[freeKey()] = freeStraightRows(t, formNow());
+    state.edges2 = straightLegacy();
+    history.push(() => { shapeRestore(before); edgesChanged(false); });
     edgesChanged(false);
   });
   const ro = new ResizeObserver(() => { positionHandles(); if (shapeUi) shapeUi.render(); });
@@ -1018,7 +1094,7 @@ function positionHandles() {
     const unit = size / 2;
     const rv = 5.5 / unit;
     const rowOfHandle = (h) => (tri() ? state.triRows[h.k] : state.edges2[h.k]);
-    const hidden = (h) => { const r = rowOfHandle(h); return isPoly(r) || (tri() && r.length !== N_TRI); }; // drawn or fine sides have no coarse handles
+    const hidden = (h) => { if (freeOn()) return true; const r = rowOfHandle(h); return isPoly(r) || (tri() && r.length !== N_TRI); }; // drawn or fine sides have no coarse handles
     const pos = handleEls[tile].map((h) => (hidden(h) ? [0, 0] : tri() ? triPos(tile, h.k, h.i) : handlePosition(t, state.edges2, tile, editorSide(state.p, tile, h.j), editorHandle(tile, h.idx))));
     // touch target: as large as fits (at most 22 px) without reaching into the next handle,
     // so the circles never overlap and a touch always lands on the nearest handle
@@ -1049,7 +1125,10 @@ function positionHandles() {
 }
 
 function edgesChanged(fast = true) {
+  if (freeOn() !== curFree) { applyTiling({ resetView: false }); return; }
+  ensureFree();
   syncShaped();
+  syncFreeData();
   if (tri()) renderer.setTri(triUniforms(t, state.triRows));
   if (usesMask()) rebuildMask();
   $('shapeReset').disabled = edgesAreStraight();
@@ -1080,15 +1159,37 @@ function setSide(k, poly, fast = true) {
   edgesChanged(fast);
 }
 
+// What an undo step of the shape editing holds: the old rows and the free sides of this form, p and q.
+const shapeSnap = () => ({ e: cloneEdges(state.edges2), f: freeSet() && freeSet().map(cloneFree), key: freeKey() });
+function shapeRestore(sn) {
+  state.edges2 = sn.e;
+  if (sn.f) state.freeSets[sn.key] = sn.f.map(cloneFree);
+  else delete state.freeSets[sn.key];
+}
+
+// Replace the free sides (from shapeui.js; geometry already checked).
+function setFreeRows(rows, fast = true) {
+  state.freeSets[freeKey()] = rows;
+  if (state.preset) { state.preset = null; syncTilingUi(); }
+  edgesChanged(fast);
+}
+
 // Make side k straight again (one tile: every side, they are all the same).
 function straightenSide(k) {
+  if (freeSet()) {
+    const rows = freeSet().map(cloneFree);
+    if (state.two) rows[k] = { free: [] };
+    else rows.forEach((r) => { r.free = []; });
+    setFreeRows(rows, false);
+    return;
+  }
   if (tri()) state.triRows[k] = new Array(N_TRI).fill(0);
   else if (state.two) state.edges2[k] = new Array(N_HANDLES).fill(0);
   else state.edges2 = oneStraight(state.p);
   if (state.preset) { state.preset = null; syncTilingUi(); }
   edgesChanged(false);
 }
-const sideStraight = (k) => { const r = tri() ? state.triRows[k] : state.edges2[k]; return !isPoly(r) && r.every((v) => v === 0); };
+const sideStraight = (k) => { if (freeSet()) return freeSet()[k].free.length === 0; const r = tri() ? state.triRows[k] : state.edges2[k]; return !isPoly(r) && r.every((v) => v === 0); };
 
 function onHandleKey(e, tile, j, idx) {
   if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -1538,6 +1639,7 @@ async function exportPng(size) {
     r2 = new HyperRenderer(cv, { N, preserve: true });
     r2.setTiling(t, effMode(), renderShape());
     if (tri()) r2.setTri(triUniforms(t, state.triRows));
+    if (freeActive()) r2.setFree(freeShaderData(freeGeomNow(), t.s));
     for (let i = 0; i < nTiles(); i++) {
       const a = art(i);
       const sc = document.createElement('canvas');
@@ -1678,7 +1780,7 @@ function main() {
     applyTiling();
   }
   resizeDisk();
-  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setSide, setStep, canShape, shapedOne, loadPreset, PRESETS, reachTile };
+  window.curveland = { state, art, get tiling() { return t; }, get renderer() { return renderer; }, requestFrame, setPQ, setMode, setLayout, setForm, setEdgeValue, setSide, setStep, canShape, shapedOne, freeOn, freeSet, freeGeomNow, loadPreset, PRESETS, reachTile };
 }
 
 main();

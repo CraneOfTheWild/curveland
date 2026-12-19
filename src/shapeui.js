@@ -10,6 +10,9 @@ import { triPoint, triFermi, triLimit, triToPoly, triPoly, N_TRI } from './geome
 import { isPoly, polyUD, selfCrossing, halfToFull, rowToPoly, MAX_POLY } from './geometry/sidecurve.js';
 import { cleanStroke, locate, replacePiece, insertAt, simplify } from './geometry/sketch.js';
 import { NS } from './editor.js';
+import { corners, freeGeom, validateFree, oneSide, rotatePts, geoAt, editMap, cloneFree } from './geometry/freetile.js';
+import { halfTurn } from './geometry/twotile.js';
+import { hdist } from './geometry/hyperbolic.js';
 
 const ZMAX = 10;
 const EPS_POS = 1e-6;
@@ -36,6 +39,49 @@ export function initShapeUi(api) {
     return [clamp(u, 0, 1), r > 1e-9 ? clamp(d / r, -1, 1) : 0];
   };
   const sigma = (z) => [z[0], -z[1]];
+
+  // ---------------------------------------------------------------- free sides
+  // With free sides (freetile.js) a side is a list of points of the disk in the frame of tile 1, joined by geodesics.
+  // The editors show tile 2 mirrored; editMap converts. One tile: side k is side 0 turned by 2A k.
+  const free = () => api.free();
+  const form = () => api.form();
+  const edm = (tile, k) => editMap(t(), form(), tile, k);
+  const cornersOf = (k) => corners(t(), form())[k];
+  const rot = (k, pts) => rotatePts(t(), (api.state.p - k) % api.state.p, pts); // side k frame -> side 0 frame
+  const unrot = (k, pts) => rotatePts(t(), k, pts); // side 0 frame -> side k frame
+  const centreOf = (k) => unrot(k, [t().M])[0];
+  const halfK = (k, z) => unrot(k, [halfTurn(t(), 0, rot(k, [z])[0])])[0]; // the half turn about the midpoint of side k
+  const freeBase = (k) => [cornersOf(k)[0], ...editPts(k), one() ? centreOf(k) : cornersOf(k)[1]];
+  /** The rows after side k got the points P (one tile: P is the first half, every side follows). */
+  function rowsWith(k, P) {
+    const rows = api.freeRows().map(cloneFree);
+    if (one()) {
+      const r0 = oneSide(t(), rot(k, P));
+      return rows.map((_, j) => ({ free: rotatePts(t(), j, r0.free) }));
+    }
+    rows[k] = { free: P.map((q) => [q[0], q[1]]) };
+    return rows;
+  }
+  const geoLerp = (full, pos) => geoAt(full[pos.i], full[Math.min(pos.i + 1, full.length - 1)], pos.t);
+  /** replacePiece (sketch.js) with geodesic pieces between the points. */
+  function replaceGeo(full, stroke, a, b) {
+    let st = stroke.map((q) => q.slice());
+    let from = a;
+    let to = b;
+    if (a.i + a.t > b.i + b.t) { from = b; to = a; st = st.reverse(); }
+    st[0] = geoLerp(full, from);
+    st[st.length - 1] = geoLerp(full, to);
+    const eps = 1e-9;
+    const head = full.slice(0, from.t < eps ? from.i : from.i + 1);
+    const tail = full.slice(to.t > 1 - eps ? to.i + 2 : to.i + 1);
+    return [...head, ...st, ...tail];
+  }
+  /** Is this set of rows allowed? Returns the refusal message or null. */
+  function refusal(rows, cover = 80) {
+    const v = validateFree(freeGeom(t(), form(), rows), { s: t().s, cover });
+    if (v.ok) return null;
+    return v.reason === 'far' ? api.T().sketchOut : v.reason === 'many' ? api.T().sketchFull : api.T().sketchCross;
+  }
   // (u, d) of side k -> disk point in the editor frame of a tile, and back
   const toDisk = (tile, k, u, d) => {
     if (tri()) return triPoint(t(), k, u, (tile ? -1 : 1) * d);
@@ -64,13 +110,17 @@ export function initShapeUi(api) {
   const svgPt = (wz) => [wz[0] / t().s, -wz[1] / t().s];
 
   // ---------------------------------------------------------------- the editable points of a side
-  const maxEdit = () => (one() ? (MAX_POLY - 1) >> 1 : MAX_POLY);
+  const maxEdit = () => (free() ? (one() ? 150 : 300) : one() ? (MAX_POLY - 1) >> 1 : MAX_POLY);
   const straightNumeric = () => (tri() ? new Array(N_TRI).fill(0) : new Array(api.state.two ? N_HANDLES : N_ONE).fill(0));
   const isZero = (row) => row.every((v) => v === 0);
 
   /** The points the user edits: the whole side, or (one tile) its first half. Numeric rows are converted. */
   function editPts(k) {
     const row = api.rowOf(k);
+    if (free()) {
+      const L = row.free;
+      return (one() ? L.slice(0, L.length >> 1) : L).map((q) => [q[0], q[1]]);
+    }
     if (isPoly(row)) {
       if (!one()) return row.map((p) => p.slice());
       const m = (row.length - 1) >> 1;
@@ -92,10 +142,11 @@ export function initShapeUi(api) {
   /** The row to store for edited points (a straight numeric row when nothing is left). */
   const rowFrom = (P) => (P.length === 0 ? straightNumeric() : one() ? halfToFull(P) : P.map((p) => p.slice()));
   const shownRow = (k) => {
+    if (free()) return api.rowOf(k).free.map((q) => [q[0], q[1]]);
     const P = editPts(k);
     return one() ? halfToFull(P) : P; // one tile: the centre of the side is always a vertex
   };
-  const fullList = (k) => [[0, 0], ...shownRow(k), [1, 0]];
+  const fullList = (k) => (free() ? [cornersOf(k)[0], ...shownRow(k), cornersOf(k)[1]] : [[0, 0], ...shownRow(k), [1, 0]]);
 
   function crosses(k, row) {
     if (!isPoly(row)) return false;
@@ -110,6 +161,14 @@ export function initShapeUi(api) {
   function sampled(tile, k) {
     const full = fullList(k);
     const out = [];
+    if (free()) {
+      const E = edm(tile, k).toEd;
+      for (let i = 0; i + 1 < full.length; i++) {
+        const n = Math.max(1, Math.ceil(hdist(full[i], full[i + 1]) / 0.05));
+        for (let s = 0; s < n || (i + 2 === full.length && s === n); s++) out.push({ px: toPx(tile, E(geoAt(full[i], full[i + 1], s / n))), seg: i, f: s / n });
+      }
+      return { full, out };
+    }
     for (let i = 0; i + 1 < full.length; i++) {
       const a = udOf(k, full[i]);
       const b = udOf(k, full[i + 1]);
@@ -127,7 +186,7 @@ export function initShapeUi(api) {
     const corners = [[0, { i: 0, t: 0 }], [n - 1, { i: n - 2, t: 1 }]];
     if (one() && n > 2) corners.push([(n - 1) >> 1, { i: ((n - 1) >> 1) - 1, t: 1 }]); // the centre of the side
     for (const [idx, pos] of corners) {
-      const c = toPx(tile, toDisk(tile, k, ...udOf(k, full[idx])));
+      const c = free() ? toPx(tile, edm(tile, k).toEd(full[idx])) : toPx(tile, toDisk(tile, k, ...udOf(k, full[idx])));
       if (Math.hypot(c[0] - p[0], c[1] - p[1]) <= tol * 1.2) return { pos, dist: Math.hypot(c[0] - p[0], c[1] - p[1]), full };
     }
     const q = locate(out.map((s) => s.px), p);
@@ -149,6 +208,16 @@ export function initShapeUi(api) {
 
   // ---------------------------------------------------------------- actions
   function apply(k, P, before) {
+    if (free()) {
+      if (P.length > maxEdit()) { api.flash(api.T().sketchFull); return false; }
+      const rows = rowsWith(k, P);
+      const why = refusal(rows);
+      if (why) { api.flash(why); return false; }
+      api.pushUndo(before);
+      api.setFreeRows(rows, false);
+      selSide = k;
+      return true;
+    }
     const row = rowFrom(P);
     if (crosses(k, row)) { api.flash(api.T().sketchCross); return false; }
     if (isPoly(row) && row.length > MAX_POLY) { api.flash(api.T().sketchFull); return false; }
@@ -178,7 +247,7 @@ export function initShapeUi(api) {
     let pa = a.pos;
     let pb = b.pos;
     let P = editPts(k);
-    let base = [[0, 0], ...P, [one() ? 0.5 : 1, 0]];
+    let base = free() ? freeBase(k) : [[0, 0], ...P, [one() ? 0.5 : 1, 0]];
     if (one()) {
       const ha = halfPos(a.full, a.pos);
       const hb = halfPos(a.full, b.pos);
@@ -188,16 +257,21 @@ export function initShapeUi(api) {
       pb = hb.pos;
     }
     let stroke = clean.map((p) => {
+      if (free()) {
+        const z = edm(tile, k).toAbs(fromPx(tile, p));
+        return mirror ? halfK(k, z) : z;
+      }
       const [u, d] = fromDisk(tile, k, fromPx(tile, p));
       const uv = uvOf(k, u, d);
       return mirror ? [1 - uv[0], -uv[1]] : uv;
     });
     // fit the point cap: thin the stroke until the whole side is small enough
-    let result = replacePiece(base, stroke, pa, pb);
-    let eps = 0.004;
+    const replace = free() ? replaceGeo : replacePiece;
+    let result = replace(base, stroke, pa, pb);
+    let eps = free() ? 0.002 : 0.004;
     while (result.length - 2 > maxEdit() && stroke.length > 2) {
       stroke = simplify(stroke, (eps *= 1.5));
-      result = replacePiece(base, stroke, pa, pb);
+      result = replace(base, stroke, pa, pb);
     }
     if (result.length - 2 > maxEdit()) { api.flash(api.T().sketchFull); return; }
     P = result.slice(1, -1);
@@ -224,7 +298,16 @@ export function initShapeUi(api) {
         pos = hp.pos;
       }
       const P = editPts(k);
-      const base = [[0, 0], ...P, [one() ? 0.5 : 1, 0]];
+      const base = free() ? freeBase(k) : [[0, 0], ...P, [one() ? 0.5 : 1, 0]];
+      if (free()) {
+        if (pos.t < 1e-6 || pos.t > 1 - 1e-6) return afterEdit(); // on an existing point: nothing to add
+        const q = geoLerp(base, pos);
+        const withPt = base.slice();
+        withPt.splice(pos.i + 1, 0, q);
+        const before = api.snap();
+        if (apply(k, withPt.slice(1, -1), before) && !one()) selPt = { k, idx: pos.i };
+        return afterEdit();
+      }
       const ins = insertAt(base, pos);
       if (ins.full.length === base.length) return afterEdit(); // on an existing point: nothing to add
       const [a, b] = [ins.full[ins.index - 1], ins.full[ins.index + 1]];
@@ -338,7 +421,8 @@ export function initShapeUi(api) {
       svg.replaceChildren();
       api.edBox(tile).classList.toggle('fine', sh && fine);
       if (!sh || tile >= api.nTiles()) continue;
-      for (let j = 0; j < nSides(); j++) {
+      if (free()) svg.append(el('rect', { class: 'sk-lim', x: -0.97, y: -0.97, width: 1.94, height: 1.94 }));
+      for (let j = 0; free() ? false : j < nSides(); j++) {
         const k = sideOf(tile, j);
         const up = [];
         const dn = [];
@@ -349,7 +433,17 @@ export function initShapeUi(api) {
         }
         svg.append(el('path', { class: 'sk-kite', d: pathOf([...up, ...dn.reverse()]) + 'Z' }));
       }
-      if (selSide !== null) {
+      if (selSide !== null && free()) {
+        const full = fullList(selSide);
+        const E = edm(tile, selSide).toEd;
+        const pts = [];
+        for (let i = 0; i + 1 < full.length; i++) {
+          const n = Math.max(1, Math.ceil(hdist(full[i], full[i + 1]) / 0.03));
+          for (let q = 0; q < n; q++) pts.push(svgPt(E(geoAt(full[i], full[i + 1], q / n))));
+        }
+        pts.push(svgPt(E(full[full.length - 1])));
+        svg.append(el('path', { class: 'sk-sel', d: pathOf(pts) }));
+      } else if (selSide !== null) {
         const full = fullList(selSide).map((p) => udOf(selSide, p));
         const pts = [];
         for (let i = 0; i + 1 < full.length; i++) {
@@ -366,7 +460,7 @@ export function initShapeUi(api) {
           const row = shownRow(k);
           const m = one() ? (row.length - 1) >> 1 : -1;
           row.forEach((uv, idx) => {
-            const c = svgPt(toDisk(tile, k, ...udOf(k, uv)));
+            const c = free() ? svgPt(edm(tile, k).toEd(uv)) : svgPt(toDisk(tile, k, ...udOf(k, uv)));
             const isSel = selPt && selPt.k === k && selPt.idx === idx;
             const centre = idx === m;
             svg.append(el('circle', { class: 'sk-hit', cx: c[0].toFixed(4), cy: c[1].toFixed(4), r: (3 * r).toFixed(4), 'data-k': k, 'data-i': idx, 'data-c': centre ? 1 : 0 }));
@@ -446,6 +540,26 @@ export function initShapeUi(api) {
         if (active.len > 6) active.preview.setAttribute('d', pathOf(active.raw.map((p) => svgPt(fromPx(tile, p)))));
       } else if (active.kind === 'drag' && e.pointerId === active.id) {
         const k = active.k;
+        if (free()) {
+          const P = editPts(k);
+          const m = P.length;
+          let idx = active.idx;
+          let z = edm(tile, k).toAbs(fromPx(tile, [e.clientX, e.clientY]));
+          if (one() && idx > m) { idx = 2 * m - idx; z = halfK(k, z); }
+          if (idx < 0 || idx >= P.length) return;
+          P[idx] = z;
+          const rows = rowsWith(k, P);
+          const why = refusal(rows, 0); // the quick checks while dragging; the whole check follows on release
+          if (why) {
+            if (!active.warned) { active.warned = true; api.flash(why); }
+            return;
+          }
+          active.warned = false;
+          active.moved = true;
+          active.last = rows;
+          api.setFreeRows(rows, true);
+          return;
+        }
         const [u, d] = fromDisk(tile, k, fromPx(tile, [e.clientX, e.clientY]));
         let uv = uvOf(k, u, d);
         const P = editPts(k);
@@ -494,7 +608,16 @@ export function initShapeUi(api) {
         if (a.len < 6) tapDone(tile, a.raw[0], a.e);
         else strokeDone(tile, a.raw, a.e);
       } else if (a.kind === 'drag') {
-        if (a.moved && e.type !== 'pointercancel') {
+        if (a.moved && free()) {
+          const why = e.type === 'pointercancel' ? 'cancel' : refusal(a.last);
+          if (why) { // not a valid set after all: back to the sides before the drag
+            if (why !== 'cancel') api.flash(why);
+            api.restore(a.before);
+          } else {
+            api.pushUndo(a.before);
+            api.requestHq();
+          }
+        } else if (a.moved && e.type !== 'pointercancel') {
           api.pushUndo(a.before);
           api.requestHq();
         }

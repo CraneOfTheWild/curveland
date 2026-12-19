@@ -22,7 +22,7 @@
 // The shader (render.js shadeFree) does the very same thing with the same list, so JS and GPU agree.
 
 import { foldToDomain, enumerateElements } from './tiling.js';
-import { Iso, hdist, hnorm, rotation, geodesicSample } from './hyperbolic.js';
+import { Iso, hdist, hnorm, rotation, geodesicSample, translation } from './hyperbolic.js';
 import { point, reflect, halfTurn, edgeCurve, makeTwoTiling } from './twotile.js';
 import { triCurve } from './tripair.js';
 
@@ -550,3 +550,34 @@ export function freeShaderData(g, s = g.t.s) {
   const { data, n } = packCandidates(g);
   return { sdf, cand: data, n, kinds: g.f.kinds, mode: g.f.mode, s };
 }
+
+// ---------------------------------------------------------------------------------------------
+// editing helpers (the editors show tile 2 in a mirrored frame)
+
+/** Point at fraction f (of the hyperbolic length) along the geodesic from a to b. */
+export function geoAt(a, b, f) {
+  if (f <= 0) return [a[0], a[1]];
+  if (f >= 1) return [b[0], b[1]];
+  const tr = translation(a);
+  const w = tr.inverse().apply(b);
+  const d = hnorm(w);
+  const ang = Math.atan2(w[1], w[0]);
+  const r = Math.tanh((d * f) / 2);
+  return tr.apply([r * Math.cos(ang), r * Math.sin(ang)]);
+}
+/**
+ * Map between the absolute frame of tile 1 (where rows live) and the frame an editor shows for a side:
+ * tile 1 as it is, tile 2 mirrored across the side (polygon form: also flipped, as the editor draws it).
+ */
+export function editMap(t, form, tile, k) {
+  if (!tile || form === 'one') return { toEd: (z) => z, toAbs: (z) => z };
+  if (form === 'tri') {
+    const m = [t.reflOV, t.reflVM, t.reflOM][k];
+    const f = (z) => m.apply(z);
+    return { toEd: f, toAbs: f };
+  }
+  return { toEd: (z) => sigma(reflect(t, k, z)), toAbs: (w) => reflect(t, k, sigma(w)) };
+}
+
+export const freeStraightRows = (t, form) => straightFree(form === 'tri' ? 3 : t.p);
+export const freeIsStraight = (rows) => rows.every((r) => r.free.length === 0);

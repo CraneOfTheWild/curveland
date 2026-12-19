@@ -98,6 +98,7 @@ h1 { font-family: var(--serif); font-weight: 600; font-style: italic; font-size:
 .editor > svg.sketch { display: none; }
 .editor.shape > svg.sketch { display: block; pointer-events: auto; touch-action: none; cursor: crosshair; }
 .editor.fine > svg.handles { display: none; }
+.sk-lim { fill: none; stroke: rgba(255,255,255,.35); stroke-width: 1px; stroke-dasharray: 2 5; vector-effect: non-scaling-stroke; pointer-events: none; }
 .sk-kite { fill: rgba(255,255,255,.12); stroke: rgba(255,255,255,.55); stroke-width: 1px; stroke-dasharray: 3 4; vector-effect: non-scaling-stroke; pointer-events: none; }
 .sk-sel { fill: none; stroke: var(--coral); stroke-width: 3.5px; stroke-opacity: .9; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 1.5px #000a); }
 .sk-prev { fill: none; stroke: #fff; stroke-width: 3px; stroke-linecap: round; stroke-linejoin: round; vector-effect: non-scaling-stroke; pointer-events: none; filter: drop-shadow(0 0 2px #000); }
