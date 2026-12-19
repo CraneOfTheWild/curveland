@@ -112,15 +112,16 @@ function settleFree() {
   if (f && state.step !== 'shape' && freeIsStraight(f)) delete state.freeSets[freeKey()];
 }
 // The art is stored relative to the texture domain: rescale when the frame changes.
+const frameFactor = (from, to) => (!!from === !!to ? 1 : to ? legacyTiling().s / FREE_S : FREE_S / legacyTiling().s);
+const scaleStrokes = (strokes, f) => (f === 1 ? strokes : strokes.map((st) => ({ ...st, pts: st.pts.map((q) => [q[0] * f, q[1] * f]), width: st.width * f })));
+const scaleImage = (im, f) => (im && f !== 1 ? { ...im, cx: im.cx * f, cy: im.cy * f, width: im.width * f } : im);
 function rescaleArts() {
-  let legS = null;
   for (let i = 0; i < nTiles(); i++) {
     const a = art(i);
     if (!!a.free === curFree) continue;
-    legS = legS || legacyTiling().s;
-    const f = curFree ? legS / FREE_S : FREE_S / legS;
-    a.strokes = a.strokes.map((st) => ({ ...st, pts: st.pts.map((q) => [q[0] * f, q[1] * f]), width: st.width * f }));
-    if (a.image) a.image = { ...a.image, cx: a.image.cx * f, cy: a.image.cy * f, width: a.image.width * f };
+    const f = frameFactor(a.free, curFree);
+    a.strokes = scaleStrokes(a.strokes, f);
+    a.image = scaleImage(a.image, f);
     a.free = curFree;
   }
 }
@@ -410,6 +411,7 @@ function applyTiling({ resetView = true } = {}) {
   } else if (!state.two && !isModeValid(state.mode, state.p, state.q)) state.mode = 'rotate';
   settleFree();
   ensureFree();
+  fitCache = null;
   t = tilingNow();
   curFree = freeOn();
   rescaleArts();
@@ -469,17 +471,33 @@ function triWindow() {
   return { h, cx, cy };
 }
 
-// Free triangle sides can wander off: show the straight triangle with a generous margin, kept fixed while drawing.
-function freeTriWindow() {
-  const pts = [[0, 0], t.V, t.M, [t.M[0], -t.M[1]]];
-  const xs = pts.map((q) => q[0]);
-  const ys = pts.map((q) => q[1]);
-  const x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
-  const h = Math.min(1, Math.max(x1 - x0, y1 - y0) / (2 * t.s) * 1.9 + 0.04);
-  return { h, cx: Math.max(-1 + h, Math.min(1 - h, (x0 + x1) / (2 * t.s))), cy: Math.max(-1 + h, Math.min(1 - h, (y0 + y1) / (2 * t.s))) };
+// Free sides: show the tile's current outline large (about FIT_FILL of the window), the same scale for both tiles.
+// The fit is kept while the user draws or drags and renewed after an accepted edit; zooming out shows the whole area.
+const FIT_FILL = 0.76;
+let fitCache = null;
+const invalidateFit = () => { if (!shapeUi || Math.abs(shapeUi.zoom - 1) < 1e-9) fitCache = null; };
+function freeFit() {
+  const key = `${freeKey()}|${nTiles()}`;
+  if (fitCache && fitCache.key === key && fitCache.t === t) return fitCache;
+  const g = freeGeomNow();
+  const boxes = [];
+  for (let i = 0; i < nTiles(); i++) {
+    let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+    for (const q of freeOutline(g, i)) { x0 = Math.min(x0, q[0]); x1 = Math.max(x1, q[0]); y0 = Math.min(y0, q[1]); y1 = Math.max(y1, q[1]); }
+    boxes.push([x0, x1, y0, y1]);
+  }
+  const half = Math.max(...boxes.map(([x0, x1, y0, y1]) => Math.max(x1 - x0, y1 - y0))) / (2 * t.s);
+  const h = Math.min(1, Math.max(0.15, half / FIT_FILL));
+  const at = (c) => Math.max(-1 + h, Math.min(1 - h, c / t.s));
+  fitCache = { key, t, h, c: boxes.map(([x0, x1, y0, y1]) => ({ cx: at((x0 + x1) / 2), cy: at((y0 + y1) / 2) })) };
+  return fitCache;
 }
-const baseWindow = () => (tri() ? (freeOn() ? freeTriWindow() : triWindow()) : { h: 1, cx: 0, cy: 0 });
-const editorWindow = (i = 0) => (shapeUi && state.step === 'shape' && canShape() ? shapeUi.windowFor(i, baseWindow()) : baseWindow());
+function freeWindow(i) {
+  const f = freeFit();
+  return { h: f.h, ...(f.c[i] || f.c[0]) };
+}
+const baseWindow = (i = 0) => (freeOn() && freeSet() ? freeWindow(i) : tri() ? triWindow() : { h: 1, cx: 0, cy: 0 });
+const editorWindow = (i = 0) => (shapeUi && state.step === 'shape' && canShape() ? shapeUi.windowFor(i, baseWindow(i)) : baseWindow(i));
 
 function zoomEditors() {
   for (let i = 0; i < 2; i++) {
@@ -876,8 +894,9 @@ function initEditor() {
     pushUndo: (before) => history.push(() => { shapeRestore(before); edgesChanged(false); }),
     setSide, straighten: straightenSide, sideStraight,
     baseWindow, window: editorWindow,
-    zoomed: () => { zoomEditors(); positionHandles(); shapeUi.render(); },
+    zoomed: () => { if (Math.abs(shapeUi.zoom - 1) < 1e-9) fitCache = null; zoomEditors(); positionHandles(); shapeUi.render(); },
     refresh: () => shapeUi.render(),
+    refit: () => { invalidateFit(); zoomEditors(); positionHandles(); shapeUi.render(); },
     requestHq: () => requestFrame(false),
   });
 
@@ -888,10 +907,14 @@ function initEditor() {
     const n = nTiles();
     const arts = [...Array(n).keys()].map(art);
     if (arts.every((a) => !a.strokes.length && !a.image)) return;
-    const saved = arts.map((a) => ({ strokes: a.strokes, image: a.image }));
+    const saved = arts.map((a) => ({ strokes: a.strokes, image: a.image, free: !!a.free })); // in the frame of this moment
     arts.forEach((a) => { a.strokes = []; a.image = null; });
     history.push(() => {
-      arts.forEach((a, i) => { a.strokes = saved[i].strokes; a.image = saved[i].image; });
+      arts.forEach((a, i) => {
+        const f = frameFactor(saved[i].free, a.free); // the frame may have toggled since
+        a.strokes = scaleStrokes(saved[i].strokes, f);
+        a.image = scaleImage(saved[i].image, f);
+      });
       repaintStrokes(); syncImage(); markEditors(); requestFrame(false);
     });
     repaintStrokes();
@@ -965,8 +988,9 @@ function initEditor() {
     if (!im) return;
     const a = art(state.imgTile);
     const prev = { cx: im.cx, cy: im.cy, angle: im.angle, width: im.width };
+    const was = !!a.free;
     Object.assign(im, fillPlacement(im.canvas));
-    history.push(() => { if (a.image) { Object.assign(a.image, prev); syncImage(); } });
+    history.push(() => { if (a.image) { Object.assign(a.image, scaleImage(prev, frameFactor(was, a.free))); syncImage(); } });
     syncImage();
   });
 }
@@ -1134,6 +1158,7 @@ function positionHandles() {
 }
 
 function edgesChanged(fast = true) {
+  if (!fast) invalidateFit();
   if (freeOn() !== curFree) { applyTiling({ resetView: false }); return; }
   ensureFree();
   syncShaped();
@@ -1305,7 +1330,8 @@ function loadImageFile(file, tile = 0) {
     // the placement is for the layout the artwork belongs to, which may not be the one on screen
     const forTwo = a !== state.one;
     a.image = { canvas: c, name: file.name, ...fillPlacement(c, forTwo, forTwo || visible ? t : makeTiling(state.p, state.q)) };
-    history.push(() => { a.image = prev; syncImage(); });
+    const was = !!a.free;
+    history.push(() => { a.image = scaleImage(prev, frameFactor(was, a.free)); syncImage(); });
     if (visible) {
       state.imgTile = tile;
       syncImage();
@@ -1325,7 +1351,8 @@ function removeImage(tile, record) {
   if (!a.image) return;
   const prev = a.image;
   a.image = null;
-  if (record) history.push(() => { a.image = prev; syncImage(); });
+  const was = !!a.free;
+  if (record) history.push(() => { a.image = scaleImage(prev, frameFactor(was, a.free)); syncImage(); });
   syncImage();
 }
 

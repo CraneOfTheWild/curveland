@@ -354,10 +354,12 @@ export function initShapeUi(api) {
   /** The window of the editor square that is shown, for a base window { h, cx, cy } (triangle form zooms already). */
   function windowFor(tile, base) {
     const v = views[tile];
-    if (v.z <= 1 + 1e-9) return base;
-    const h = base.h / v.z;
+    if (Math.abs(v.z - 1) < 1e-9) return base;
+    const h = Math.min(1, base.h / v.z);
     return { h, cx: clamp(v.cx, -1 + h, 1 - h), cy: clamp(v.cy, -1 + h, 1 - h) };
   }
+  // free sides: the base window fits the tile, and zooming out may go on to the whole area (h = 1)
+  const zmin = () => (free() ? api.baseWindow(0).h : 1);
   const sideMid = (tile) => {
     if (selSide === null) return null;
     const c = svgPt(toDisk(tile, selSide, 0.5, 0));
@@ -366,31 +368,31 @@ export function initShapeUi(api) {
   const setView = (tile, z, cx, cy, base) => {
     const v = views[tile];
     v.z = z;
-    const h = base.h / z;
+    const h = Math.min(1, base.h / z);
     v.cx = clamp(cx, -1 + h, 1 - h);
     v.cy = clamp(cy, -1 + h, 1 - h);
   };
   // keep the disk point p0 (normalised, y up) at the box fraction (fx, fy) in `tile` when the zoom becomes z
   function zoomAt(tile, z, fx, fy, p0, base) {
-    z = clamp(z, 1, ZMAX);
-    const h = base.h / z;
+    z = clamp(z, zmin(), ZMAX);
+    const h = Math.min(1, base.h / z);
     setView(tile, z, p0[0] - (2 * fx - 1) * h, p0[1] + (2 * fy - 1) * h, base);
     const other = 1 - tile;
     const m = sideMid(other);
-    const keep = windowFor(other, base);
+    const keep = windowFor(other, api.baseWindow(other));
     setView(other, z, m ? m[0] : keep.cx, m ? m[1] : keep.cy, base);
-    for (const v of views) if (v.z <= 1 + 1e-9) { v.z = 1; v.cx = v.cy = 0; }
+    for (const v of views) if (Math.abs(v.z - 1) < 1e-9) { v.z = 1; v.cx = v.cy = 0; }
     api.zoomed();
   }
   function zoomBy(f) {
-    const base = api.baseWindow();
-    const z = clamp(views[0].z * f, 1, ZMAX);
+    const z = clamp(views[0].z * f, zmin(), ZMAX);
     for (let tile = 0; tile < api.nTiles(); tile++) {
+      const base = api.baseWindow(tile);
       const cur = windowFor(tile, base);
       const m = sideMid(tile) || [cur.cx, cur.cy];
       setView(tile, z, m[0], m[1], base);
     }
-    for (const v of views) if (v.z <= 1 + 1e-9) { v.z = 1; v.cx = v.cy = 0; }
+    for (const v of views) if (Math.abs(v.z - 1) < 1e-9) { v.z = 1; v.cx = v.cy = 0; }
     api.zoomed();
   }
   function resetView() {
@@ -475,9 +477,10 @@ export function initShapeUi(api) {
   function syncButtons() {
     const sh = api.state.step === 'shape' && api.canShape();
     $('fineInput').checked = fine;
-    $('zoomIn').disabled = !fine || views[0].z >= ZMAX;
-    $('zoomOut').disabled = !fine || views[0].z <= 1;
-    $('zoomReset').disabled = !fine || views[0].z <= 1;
+    const zoomOk = fine || (sh && free()); // free sides: the zoom buttons also work without fine-tuning
+    $('zoomIn').disabled = !zoomOk || views[0].z >= ZMAX;
+    $('zoomOut').disabled = !zoomOk || views[0].z <= zmin() + 1e-9;
+    $('zoomReset').disabled = !zoomOk || Math.abs(views[0].z - 1) < 1e-9;
     $('ptRemove').disabled = !(sh && fine && selPt && !(one() && selPt.idx === (shownRow(selPt.k).length - 1) >> 1));
     $('sideReset').disabled = !(sh && selSide !== null) || (selSide !== null && api.sideStraight(selSide));
   }
@@ -502,12 +505,12 @@ export function initShapeUi(api) {
         cancel();
         const [a, b] = [...ptrs.values()];
         const mid = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
-        active = { kind: 'pinch', tile, dist: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z0: views[tile].z, p0: normAt(tile, mid), base: api.baseWindow() };
+        active = { kind: 'pinch', tile, dist: Math.hypot(a[0] - b[0], a[1] - b[1]) || 1, z0: views[tile].z, p0: normAt(tile, mid), base: api.baseWindow(tile) };
         return;
       }
       if (ptrs.size > 1) return;
       if (fine && views[tile].z > 1 && (e.shiftKey || e.button === 1 || e.button === 2)) {
-        const w = windowFor(tile, api.baseWindow());
+        const w = windowFor(tile, api.baseWindow(tile));
         active = { kind: 'pan', tile, id: e.pointerId, start: [e.clientX, e.clientY], c0: [w.cx, w.cy], h: w.h };
         return;
       }
@@ -580,7 +583,7 @@ export function initShapeUi(api) {
         api.setSide(k, row, true);
       } else if (active.kind === 'pan' && e.pointerId === active.id) {
         const r = api.edBox(tile).getBoundingClientRect();
-        const base = api.baseWindow();
+        const base = api.baseWindow(tile);
         setView(tile, views[tile].z, active.c0[0] - ((e.clientX - active.start[0]) / r.width) * 2 * active.h, active.c0[1] + ((e.clientY - active.start[1]) / r.height) * 2 * active.h, base);
         api.zoomed();
       } else if (active.kind === 'pinch' && ptrs.size >= 2) {
@@ -616,6 +619,7 @@ export function initShapeUi(api) {
           } else {
             api.pushUndo(a.before);
             api.requestHq();
+            api.refit();
           }
         } else if (a.moved && e.type !== 'pointercancel') {
           api.pushUndo(a.before);
@@ -630,7 +634,7 @@ export function initShapeUi(api) {
       if (!fine || api.state.step !== 'shape') return;
       e.preventDefault();
       const f = boxFrac(tile, [e.clientX, e.clientY]);
-      zoomAt(tile, views[tile].z * Math.pow(1.0018, -e.deltaY), f[0], f[1], normAt(tile, [e.clientX, e.clientY]), api.baseWindow());
+      zoomAt(tile, views[tile].z * Math.pow(1.0018, -e.deltaY), f[0], f[1], normAt(tile, [e.clientX, e.clientY]), api.baseWindow(tile));
     }, { passive: false });
   }
   attach(0);
