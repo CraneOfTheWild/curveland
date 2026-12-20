@@ -24,6 +24,8 @@ const SWATCHES = ['#ff7a59', '#f6c453', '#2fb8a8', '#3b82f6', '#9b5de5', '#f15bb
 const TILE_BG = ['#ffd9a8', '#bfe3f2'];
 const blankArt = (bg) => ({ strokes: [], image: null, bg });
 const IDENT = [Iso.identity()];
+const PLAIN_TILE = '#6db3ae'; // the tile colour of the cards in spaces.js (COL.tile over COL.ink)
+const isPlain = () => !state.two && !state.one.image && !state.one.strokes.length && state.one.bg === PLAIN_TILE;
 const homeView = () => (state.home ? rotation(state.home) : Iso.identity());
 
 // The art of the one-tile pattern (state.one) and of the two tiles (state.tiles) are kept apart,
@@ -313,7 +315,7 @@ function frame() {
   fastNext = false;
   hqForced = false;
   try {
-    renderer.draw(state.view, { ss, diskFrac: DISK_FRAC, edges: state.step === 'shape' && canShape(), figure: state.edges });
+    renderer.draw(state.view, { ss, diskFrac: DISK_FRAC, edges: state.step === 'shape' && canShape(), figure: state.edges, plain: isPlain() });
     for (let i = 0; i < nTiles(); i++) {
       if (!dirtyEd[i]) continue;
       dirtyEd[i] = false;
@@ -1785,7 +1787,7 @@ async function exportPng(size) {
       paintMask(ctx2d(mc), N, t, state.edges2);
       r2.setMask(mc);
     }
-    r2.draw(state.view, { ss: size >= 8192 ? 1 : 2, diskFrac: 1, edges: false, figure: state.edges });
+    r2.draw(state.view, { ss: size >= 8192 ? 1 : 2, diskFrac: 1, edges: false, figure: state.edges, plain: isPlain() });
     const gl = r2.gl;
     if (gl.getError() !== gl.NO_ERROR) throw new Error('GL error');
     if (gl.drawingBufferWidth !== size || gl.drawingBufferHeight !== size) throw new Error('drawing buffer smaller than requested');
@@ -1831,8 +1833,22 @@ function initTabs() {
 
 // Show the tiling {p,q} in the disk (used by the paper section and the three-kinds-of-space section).
 function showInDisk(p, q, message) {
-  if (state.two) setLayout(false);
-  setPQ(p, q, 'q');
+  // Always plain tiles in the colour of the card, never the drawing that happens to be there.
+  // That drawing comes back with one undo.
+  const before = snapshot();
+  presetWait = null; // an example that is still loading may not replace it
+  holdFrames = false;
+  state.two = false;
+  state.p = p; state.q = q; state.mode = 'rotate';
+  state.preset = null; state.oneBack = null; state.home = 0;
+  state.oneSets[p] = oneStraight(p);
+  delete state.freeSets[freeKey()];
+  putArt(state.one, { strokes: [], image: null, bg: PLAIN_TILE });
+  state.step = 'draw';
+  history.push(() => restore(before));
+  applyTiling();
+  const plan = planGoto(t, state.view, 'corner'); // a crossing in the middle, as on the card
+  if (plan) { state.view = viewAt(plan, 1); reduceNow(); }
   state.edges = true;
   $('edgesChk').checked = true;
   requestFrame(false);

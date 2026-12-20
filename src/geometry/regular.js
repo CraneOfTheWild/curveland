@@ -1,5 +1,6 @@
-// Regular tilings {p,q} of the sphere (elliptic) and the plane (flat). Pure maths, no DOM.
+// Regular tilings {p,q} of the sphere (elliptic), the plane (flat) and the Poincare disk (hyperbolic). Pure maths, no DOM.
 // p = corners per tile, q = tiles meeting at each point.
+import { translation, rotationAbout, geodesicSample } from './hyperbolic.js';
 
 export const SPHERE_TILINGS = [[3, 3], [3, 4], [3, 5], [4, 3], [5, 3]];
 export const FLAT_TILINGS = [[3, 6], [4, 4], [6, 3]];
@@ -19,6 +20,8 @@ export function facts(p, q) {
   const out = { p, q, kind, angle, total, cmp };
   if (kind === 'elliptic') {
     out.tiles = Math.round((4 * q) / (2 * p + 2 * q - p * q));
+    out.edges = (p * out.tiles) / 2; // every edge is shared by 2 tiles
+    out.vertices = (p * out.tiles) / q; // every vertex is shared by q tiles
     out.sphereAngle = 360 / q;
   }
   return out;
@@ -137,4 +140,56 @@ export function flatTiling(p, q, extent) {
   const vk = new Map();
   for (const t of out) for (const [x, y] of t.corners) vk.set(`${Math.round(x * 1000)},${Math.round(y * 1000)}`, [x, y]);
   return { p, q, tiles: out, vertices: [...vk.values()] };
+}
+
+/**
+ * The hyperbolic tiling {p,q} in the Poincare disk with one vertex at the origin.
+ * Every tile has p corners and all sides are equally long; q tiles meet at the origin.
+ * Tiles whose Euclidean size (largest corner-to-corner distance) is below minSize are left out.
+ * Returns { p, q, tiles: [{ center: [x,y], corners: [[x,y]...] }] }.
+ */
+export function hyperbolicTiling(p, q, minSize = 0.01) {
+  if (kindOf(p, q) !== 'hyperbolic') throw new Error(`{${p},${q}} is not a hyperbolic regular tiling`);
+  // circumradius R of a tile: cosh R = cot(pi/p) cot(pi/q)
+  const R = Math.acosh(1 / (Math.tan(Math.PI / p) * Math.tan(Math.PI / q)));
+  const rr = Math.tanh(R / 2);
+  const base = [];
+  for (let j = 0; j < p; j++) base.push([rr * Math.cos((2 * Math.PI * j) / p), rr * Math.sin((2 * Math.PI * j) / p)]);
+  const sizeOf = (cs) => { let m = 0; for (let i = 0; i < cs.length; i++) for (let j = i + 1; j < cs.length; j++) m = Math.max(m, Math.hypot(cs[i][0] - cs[j][0], cs[i][1] - cs[j][1])); return m; };
+  // de-duplicate on the tile centre in hyperboloid coordinates (x, y), which spread out towards
+  // the rim where the disk coordinates crowd together: a grid of cells plus a distance check
+  const CELL = 0.5, TOL = 1e-3;
+  const grid = new Map();
+  const hyp = (z) => { const d = 1 - z[0] * z[0] - z[1] * z[1]; return [(2 * z[0]) / d, (2 * z[1]) / d]; };
+  const seen = (z) => {
+    const [x, y] = hyp(z);
+    const cx = Math.floor(x / CELL), cy = Math.floor(y / CELL);
+    for (let i = -1; i <= 1; i++) for (let j = -1; j <= 1; j++) {
+      for (const [u, v] of grid.get(`${cx + i},${cy + j}`) || []) if (Math.abs(u - x) < TOL && Math.abs(v - y) < TOL) return true;
+    }
+    const k = `${cx},${cy}`;
+    if (!grid.has(k)) grid.set(k, []);
+    grid.get(k).push([x, y]);
+    return false;
+  };
+  const tiles = [];
+  const queue = [];
+  const add = (g) => {
+    const corners = base.map((c) => g.apply(c));
+    const center = g.apply([0, 0]);
+    if (sizeOf(corners) < minSize || seen(center)) return;
+    const t = { center, corners };
+    tiles.push(t); queue.push({ t, g });
+  };
+  // the q tiles round the vertex: a corner of the base tile sits at [rr, 0]; move it to the origin
+  const toOrigin = translation([rr, 0]).inverse();
+  for (let k = 0; k < q; k++) add(toOrigin.compose(rotationAbout([rr, 0], (2 * Math.PI * k) / q)));
+  for (let h = 0; h < queue.length; h++) {
+    const { t, g } = queue[h];
+    for (let i = 0; i < p; i++) {
+      const m = geodesicSample(t.corners[i], t.corners[(i + 1) % p], 2)[1];
+      add(rotationAbout(m, Math.PI).compose(g));
+    }
+  }
+  return { p, q, tiles };
 }

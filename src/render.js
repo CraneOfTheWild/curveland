@@ -29,6 +29,7 @@ uniform float uFadeB;
 uniform int uSS;
 uniform float uEdges;
 uniform float uFigure;
+uniform float uPlain; // 1: plain tiles, so dark lines that go on almost to the rim
 uniform vec2 uTriA[3];     // triangle form: Moebius map (a, b) of each side frame, disk -> Fermi frame
 uniform vec2 uTriB[3];
 uniform float uTriL[3];    // side lengths
@@ -326,6 +327,11 @@ vec4 shade(vec2 zs, float px) {
   float tilePx = uS / max((1.0 - dot(z, z)) / den * px, 1e-9);
   float sizeFade = smoothstep(14.0, 50.0, tilePx);
   float wd = mix(0.35, 1.0, smoothstep(0.0, 0.35, den)) * (1.0 - smoothstep(0.985, 0.999, sqrt(r2))) * mix(0.4, 1.0, smoothstep(30.0, 130.0, tilePx));
+  if (uPlain > 0.5) {
+    float w = min(1.7, 0.03 * tilePx);
+    float ink = (1.0 - smoothstep(w, w + 0.9, e)) * smoothstep(2.0, 12.0, tilePx);
+    return vec4(mix(c.rgb, vec3(0.114, 0.125, 0.212) * c.a, ink), c.a);
+  }
   float core = 1.0 - smoothstep(0.9 * wd, 0.9 * wd + 0.9, e);
   float cas = 1.0 - smoothstep(1.4 * wd, 1.4 * wd + 1.1, e);
   float a = (uEdges > 0.5 ? 0.6 : 1.0) * sizeFade; // while shaping, the plain figure is fainter than the bent outline
@@ -762,7 +768,7 @@ export class HyperRenderer {
   /**
    * Draw the disk. view: Iso world -> screen. diskFrac: disk radius as a fraction of half the canvas.
    */
-  draw(view, { ss = 2, diskFrac = 1, edges = this.state.edges, figure = false } = {}) {
+  draw(view, { ss = 2, diskFrac = 1, edges = this.state.edges, figure = false, plain = false } = {}) {
     const gl = this.gl;
     const st = this.state;
     if (this.lost || !st.tiling) return;
@@ -783,7 +789,7 @@ export class HyperRenderer {
       uHalf: half, uCenter: [cv.width / 2, cv.height / 2],
       uVa: inv.a, uVb: inv.b, uVflip: inv.flip ? 1 : 0,
       uS: st.tiling.s, uTexelZ: (2 * st.tiling.s) / this.N, uMaxLod: lg,
-      uFadeA: lg - 3.8, uFadeB: lg - 0.8, uSS: ss, uEdges: edges ? 1 : 0, uFigure: figure ? 1 : 0,
+      uFadeA: lg - 3.8, uFadeB: lg - 0.8, uSS: ss, uEdges: edges ? 1 : 0, uFigure: figure ? 1 : 0, uPlain: plain ? 1 : 0,
       ...(st.shaped === 'tri' && st.tri ? st.tri : {}),
       uFree: st.free ? 1 : 0, uFreeN0: st.free ? st.free.n[0] : 0, uFreeN1: st.free ? st.free.n[1] : 0,
     });

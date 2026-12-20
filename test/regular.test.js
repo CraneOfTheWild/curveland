@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { kindOf, facts, sphereTiling, flatTiling, SPHERE_TILINGS, FLAT_TILINGS } from '../src/geometry/regular.js';
+import { kindOf, facts, sphereTiling, flatTiling, hyperbolicTiling, SPHERE_TILINGS, FLAT_TILINGS } from '../src/geometry/regular.js';
 import { isHyperbolic } from '../src/geometry/tiling.js';
+import { hdist, translation } from '../src/geometry/hyperbolic.js';
 import { STRINGS } from '../src/i18n.js';
 
 const dist = (a, b) => Math.hypot(...a.map((x, i) => x - b[i]));
@@ -34,6 +35,8 @@ for (const [p, q] of SPHERE_TILINGS) {
     const V = t.vertices.length, E = t.edges.length, F = t.faces.length;
     assert.equal(V - E + F, 2);
     assert.equal(F, f.tiles);
+    assert.equal(E, f.edges);
+    assert.equal(V, f.vertices);
     assert.equal(F, 4 * q / (2 * p + 2 * q - p * q));
     for (const v of t.vertices) assert.ok(Math.abs(Math.hypot(...v) - 1) < 1e-12);
     const len = dist(t.vertices[t.edges[0][0]], t.vertices[t.edges[0][1]]);
@@ -110,4 +113,29 @@ test('no em dashes or forbidden names in the space strings', () => {
   const txt = JSON.stringify(STRINGS, (k, v) => (typeof v === 'function' ? v(5, 3, 'elliptic') : v));
   assert.ok(!/Flatland|Sphereland/.test(txt));
   for (const L of ['nl', 'en']) for (const [k, v] of Object.entries(STRINGS[L])) if (/^sp/.test(k)) assert.ok(!JSON.stringify(typeof v === 'function' ? [v(5, 3, 'elliptic', 12, 120)] : v).includes('\u2014'), k);
+});
+
+test('hyperbolic tilings: p corners, equal sides, no duplicates, q tiles at the origin, every point covered once', () => {
+  // a point is inside a convex hyperbolic polygon when, for every side, it lies on the same side of the geodesic as the centre
+  const side = (a, b, z) => { const t = translation(a).inverse(); const b1 = t.apply(b), z1 = t.apply(z); return Math.sign(b1[0] * z1[1] - b1[1] * z1[0]); };
+  const covers = (tile, z) => tile.corners.every((a, i) => side(a, tile.corners[(i + 1) % tile.corners.length], z) === side(a, tile.corners[(i + 1) % tile.corners.length], tile.center));
+  for (let p = 3; p <= 7; p++) for (let q = 3; q <= 7; q++) {
+    if (kindOf(p, q) !== 'hyperbolic') continue;
+    const t = hyperbolicTiling(p, q, 0.01);
+    assert.ok(t.tiles.length > q, `{${p},${q}}`);
+    const len = hdist(t.tiles[0].corners[0], t.tiles[0].corners[1]);
+    for (const tile of t.tiles) {
+      assert.equal(tile.corners.length, p);
+      for (let i = 0; i < p; i++) assert.ok(Math.abs(hdist(tile.corners[i], tile.corners[(i + 1) % p]) - len) < 1e-6 * (1 + len), `{${p},${q}} side`);
+    }
+    const keys = new Set(t.tiles.map((x) => `${Math.round(x.center[0] * 1e6)},${Math.round(x.center[1] * 1e6)}`));
+    assert.equal(keys.size, t.tiles.length, `{${p},${q}} duplicate centres`);
+    assert.equal(t.tiles.filter((x) => x.corners.some((c) => Math.hypot(...c) < 1e-9)).length, q, `{${p},${q}} tiles at the origin`);
+    for (let x = -0.4031; x < 0.45; x += 0.1237) for (let y = -0.3977; y < 0.45; y += 0.1573) {
+      const n = t.tiles.filter((tile) => covers(tile, [x, y])).length;
+      assert.equal(n, 1, `{${p},${q}} point ${x},${y} covered ${n} times`);
+    }
+  }
+  assert.throws(() => hyperbolicTiling(4, 4));
+  assert.throws(() => hyperbolicTiling(3, 5));
 });

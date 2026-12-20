@@ -1,8 +1,9 @@
 // The "three kinds of space" section: a table of tilings {p,q}, and a viewer card for the chosen one.
-// Elliptic: a turnable sphere on a 2D canvas. Flat: a still tiling. Hyperbolic: text, a still motif
-// and a button that shows the tiling in the disk (the callback comes from app.js).
+// Elliptic: a turnable sphere on a 2D canvas. Flat: a still tiling. Hyperbolic: the tiling in the
+// Poincare disk (one marked point, its tiles numbered) and a button that shows it in the app (callback from app.js).
 import { STRINGS } from './i18n.js';
-import { kindOf, facts, sphereTiling, flatTiling } from './geometry/regular.js';
+import { geodesicSample } from './geometry/hyperbolic.js';
+import { kindOf, facts, sphereTiling, flatTiling, hyperbolicTiling } from './geometry/regular.js';
 
 const RANGE = [3, 4, 5, 6, 7];
 const COL = { tile: 'rgba(127,211,200,.82)', hi: '#ff7a59', ink: '#1d2036', gold: '#f6c453', backEdge: 'rgba(246,240,226,.4)', ball: '#2a3060' };
@@ -14,6 +15,7 @@ let opts = { onShow: () => {}, canShow: true };
 let rot = identity();
 let sphere = null; // cached sphereTiling for the current selection
 let flat = null;
+let hyper = null; // cached hyperbolicTiling
 let ready = false;
 
 function identity() { return [[1, 0, 0], [0, 1, 0], [0, 0, 1]]; }
@@ -90,13 +92,15 @@ function select(p, q) {
 }
 
 function resetView() {
-  sphere = null; flat = null;
+  sphere = null; flat = null; hyper = null;
   const { p, q } = sel;
   if (kindOf(p, q) === 'elliptic') {
     sphere = sphereTiling(p, q);
     rot = rotationTo(sphere.vertices[0], nrm([0.3, 0.22, 0.93]));
   } else if (kindOf(p, q) === 'flat') {
     flat = flatTiling(p, q, 5);
+  } else {
+    hyper = hyperbolicTiling(p, q, 0.006);
   }
 }
 
@@ -112,7 +116,7 @@ function renderCard() {
   facts_.replaceChildren();
   const text = { elliptic: L.spTextElliptic(f.tiles, fmt(f.sphereAngle)), flat: L.spTextFlat, hyperbolic: L.spTextHyper }[f.kind];
   if (f.kind === 'elliptic') {
-    for (const s of [L.spTiles(f.tiles), L.spSphereAngle(fmt(f.sphereAngle))]) { const li = document.createElement('li'); li.textContent = s; facts_.append(li); }
+    for (const s of [L.spTiles(f.tiles), L.spEdges(f.edges), L.spVertices(f.vertices), L.spSphereAngle(fmt(f.sphereAngle))]) { const li = document.createElement('li'); li.textContent = s; facts_.append(li); }
   }
   $('spText').textContent = text;
   const go = $('spGo');
@@ -271,21 +275,41 @@ function drawFlat(ctx, S) {
 }
 
 function drawHyper(ctx, S) {
-  // a still motif: rings that crowd together towards the rim, p spokes, and the label
-  const c = S / 2, R = S * 0.44;
-  ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.fillStyle = COL.ball; ctx.fill();
-  ctx.lineWidth = Math.max(1.5, S * 0.005);
-  ctx.strokeStyle = 'rgba(246,240,226,.3)';
-  for (let i = 0; i < sel.p; i++) {
-    const a = (2 * Math.PI * i) / sel.p - Math.PI / 2;
-    ctx.beginPath(); ctx.moveTo(c, c); ctx.lineTo(c + R * Math.cos(a), c + R * Math.sin(a)); ctx.stroke();
+  const c = S / 2, rad = S * 0.45;
+  const P = ([x, y]) => [c + rad * x, c - rad * y];
+  const base = Math.max(1.5, S * 0.006) * 1.4;
+  const size = (t) => { let m = 0; for (let i = 0; i < t.corners.length; i++) for (let j = i + 1; j < t.corners.length; j++) m = Math.max(m, Math.hypot(t.corners[i][0] - t.corners[j][0], t.corners[i][1] - t.corners[j][1])); return m * rad; };
+  const hi = hyper.tiles.filter((t) => t.corners.some(([x, y]) => Math.hypot(x, y) < 1e-6))
+    .map((t) => ({ t, a: Math.atan2(t.center[1], t.center[0]) })).sort((a, b) => a.a - b.a);
+  const hiSet = new Set(hi.map((x) => x.t));
+  ctx.save();
+  ctx.beginPath(); ctx.arc(c, c, rad, 0, Math.PI * 2); ctx.clip();
+  // tile colour everywhere first, so tiles too small to draw leave no ring of background at the rim
+  ctx.fillStyle = COL.tile; ctx.fillRect(0, 0, S, S);
+  ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+  const path = (t) => {
+    const n = t.corners.length;
+    ctx.beginPath();
+    for (let i = 0; i < n; i++) {
+      const a = t.corners[i], b = t.corners[(i + 1) % n];
+      const steps = Math.min(12, Math.max(1, Math.ceil(Math.hypot(a[0] - b[0], a[1] - b[1]) * rad / 10)));
+      const pts = steps === 1 ? [a, b] : geodesicSample(a, b, steps);
+      pts.forEach((z, k) => { const [x, y] = P(z); if (i === 0 && k === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y); });
+    }
+    ctx.closePath();
+  };
+  ctx.fillStyle = COL.hi;
+  for (const x of hi) { path(x.t); ctx.fill(); }
+  ctx.strokeStyle = COL.ink;
+  for (const t of hyper.tiles) {
+    ctx.lineWidth = Math.min(base, size(t) * 0.07);
+    path(t); ctx.stroke();
   }
-  for (let k = 1; k <= 7; k++) { ctx.beginPath(); ctx.arc(c, c, R * (1 - Math.pow(0.55, k)), 0, Math.PI * 2); ctx.strokeStyle = `rgba(246,196,83,${0.75 - k * 0.07})`; ctx.stroke(); }
-  ctx.beginPath(); ctx.arc(c, c, R, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(246,240,226,.7)'; ctx.stroke();
-  ctx.font = `italic 700 ${Math.round(S * 0.12)}px Georgia, serif`;
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.lineWidth = S * 0.03; ctx.strokeStyle = COL.ball; ctx.strokeText(`{${sel.p},${sel.q}}`, c, c);
-  ctx.fillStyle = '#fbf6e8'; ctx.fillText(`{${sel.p},${sel.q}}`, c, c);
+  ctx.restore();
+  ctx.beginPath(); ctx.arc(c, c, rad, 0, Math.PI * 2); ctx.strokeStyle = 'rgba(246,240,226,.6)'; ctx.lineWidth = Math.max(1.5, S * 0.006); ctx.stroke();
+  hi.forEach((x, n) => { const [px, py] = P(x.t.center); label(ctx, String(n + 1), px, py, S); });
+  ctx.beginPath(); ctx.arc(c, c, S * 0.016, 0, Math.PI * 2); ctx.fillStyle = COL.gold; ctx.fill();
+  ctx.lineWidth = Math.max(1.5, S * 0.006); ctx.strokeStyle = COL.ink; ctx.stroke();
 }
 
 // ------------------------------------------------------------------ turning the sphere
