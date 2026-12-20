@@ -141,6 +141,9 @@ let elements = [];
 let renderer = null;
 let strokeCanvases = [];
 let strokeCtxs = [];
+// 2D context for a canvas that is uploaded to WebGL. Firefox (seen in 159, Linux, Intel) swaps red and blue when it
+// uploads a large GPU-backed canvas; willReadFrequently keeps the canvas in main memory, where the colours are right.
+const ctx2d = (c) => c.getContext('2d', { willReadFrequently: true });
 let maskCanvas = null;
 let maskCtx = null;
 const history = [];
@@ -766,7 +769,7 @@ function loadPicture(url, size) {
     img.onload = () => {
       const c = document.createElement('canvas');
       c.width = size; c.height = size;
-      c.getContext('2d').drawImage(img, 0, 0, size, size);
+      ctx2d(c).drawImage(img, 0, 0, size, size);
       resolve(c);
     };
     img.onerror = () => reject(new Error(`cannot load ${url}`));
@@ -1409,7 +1412,7 @@ function loadImageFile(file, tile = 0) {
     const c = document.createElement('canvas');
     c.width = Math.max(1, Math.round(nw * sc));
     c.height = Math.max(1, Math.round(nh * sc));
-    try { c.getContext('2d').drawImage(img, 0, 0, c.width, c.height); } catch { imageBad(); return; }
+    try { ctx2d(c).drawImage(img, 0, 0, c.width, c.height); } catch { imageBad(); return; }
     const visible = art(tile) === a; // the layout may have been switched while it loaded
     const prev = a.image;
     // the placement is for the layout the artwork belongs to, which may not be the one on screen
@@ -1766,10 +1769,10 @@ async function exportPng(size) {
       const sc = document.createElement('canvas');
       sc.width = N; sc.height = N;
       if (state.two) {
-        const ctx = sc.getContext('2d');
+        const ctx = ctx2d(sc);
         for (const st of a.strokes) paintSegments(ctx, N, t, IDENT, st, 0, st.pts.length - 1, false);
       } else {
-        paintAll(sc.getContext('2d'), N, t, elements, a.strokes);
+        paintAll(ctx2d(sc), N, t, elements, a.strokes);
       }
       r2.setBackground(a.bg, i);
       r2.setStrokes(sc, i);
@@ -1779,7 +1782,7 @@ async function exportPng(size) {
     if (usesMask()) {
       const mc = document.createElement('canvas');
       mc.width = N; mc.height = N;
-      paintMask(mc.getContext('2d'), N, t, state.edges2);
+      paintMask(ctx2d(mc), N, t, state.edges2);
       r2.setMask(mc);
     }
     r2.draw(state.view, { ss: size >= 8192 ? 1 : 2, diskFrac: 1, edges: false, figure: state.edges });
@@ -1866,10 +1869,10 @@ function main() {
     c.width = N_TILE; c.height = N_TILE;
     return c;
   });
-  strokeCtxs = strokeCanvases.map((c) => c.getContext('2d'));
+  strokeCtxs = strokeCanvases.map(ctx2d);
   maskCanvas = document.createElement('canvas');
   maskCanvas.width = N_TILE; maskCanvas.height = N_TILE;
-  maskCtx = maskCanvas.getContext('2d');
+  maskCtx = ctx2d(maskCanvas);
   renderer = new HyperRenderer($('disk'), { N: N_TILE, onRestore: () => { syncRenderer(); markEditors(); requestFrame(false); } });
   initEditor();
   initDisk();
