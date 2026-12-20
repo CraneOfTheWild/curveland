@@ -1,5 +1,6 @@
 {
   "name": "curveland",
+  "license": "MIT",
   "version": "1.0.0",
   "description": "Draw one tile and watch it fill hyperbolic space (Kromland in Dutch).",
   "private": true,

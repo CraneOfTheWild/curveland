@@ -18,7 +18,7 @@ To copy the app into the portfolio site (Hugo), run `tools/install-to-site.sh <s
 
     npm test            # node --test test/*.test.js, needs Node 22, no dependencies
 
-109 tests. They cover isometries, p-gon angles, folding invariance and the fundamental domain for the three one-tile modes, view reduction, triangle angle sums, long random walks, the triangle frame (walk out and back, going home), painter coverage (culled equals unculled) and the two-tile mode (even q only, who owns a point checked against an independent enumeration of the group, edge curves seen from both tiles, the curve staying in its kite and not crossing itself, view reduction never swapping tiles, the texture-domain cap on the handle range for every valid p and even q, the {5,4} fish and bird fixture and its strokes staying inside their tiles) and shaping of one tile (half turns about the side midpoints are in the group, the shared curve is antisymmetric, straight sides give the old fold, every point has one owner and the pattern is invariant under the group), the two-triangle form (pairing maps, ownership, clamping, the `fishbird` preset) and the Go to moves (every target lands at the origin, is the right kind of point, 200 presses in a row without drift).
+118 tests. They cover isometries, p-gon angles, folding invariance and the fundamental domain for the three one-tile modes, view reduction, triangle angle sums, long random walks, the triangle frame (walk out and back, going home), painter coverage (culled equals unculled) and the two-tile mode (even q only, who owns a point checked against an independent enumeration of the group, edge curves seen from both tiles, the curve staying in its kite and not crossing itself, view reduction never swapping tiles, the texture-domain cap on the handle range for every valid p and even q, the {5,4} fish and bird fixture and its strokes staying inside their tiles) and shaping of one tile (half turns about the side midpoints are in the group, the shared curve is antisymmetric, straight sides give the old fold, every point has one owner and the pattern is invariant under the group), the two-triangle form (pairing maps, ownership, clamping, the `fishbird` preset) and the Go to moves (every target lands at the origin, is the right kind of point, 200 presses in a row without drift).
 
 Rendered check that the shader and the JS fold agree (including which tile owns each pixel in two-tile mode) (needs Playwright and Chromium, serve the folder first):
 
@@ -85,3 +85,7 @@ Points are complex numbers in the unit disk; an isometry is z -> (a w + b) / (co
 - PNG export sizes above the GPU's texture limit are not offered; 8192 px is heavy on weak GPUs.
 
 A stroke with `fill: true` is a closed outline that is filled instead of stroked (the `triangle` preset uses it).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
